@@ -1,20 +1,22 @@
 import type { Metadata } from "next";
 import { requireModule } from "@/lib/auth";
-import { EmptyState, Page } from "@/ui";
-import { ReceiptsIcon } from "@/ui/icons";
+import { cancelDecision, decideOnLine, markDecisionDone } from "@/modules/receipts/actions";
+import { ReceiptsNav } from "@/modules/receipts/components/receipts-nav";
+import { TodayView } from "@/modules/receipts/components/today-view";
+import { getTodayData } from "@/modules/receipts/queries";
+import { Page } from "@/ui";
 
 export const metadata: Metadata = { title: "קליטות" };
 
-/** שלד. התוכן נבנה ב-src/modules/receipts ומורכב כאן. */
+/** על מה צריך להחליט היום. */
 export default async function ReceiptsPage() {
   await requireModule("receipts");
+  const data = await getTodayData();
 
   return (
     <Page>
-      <EmptyState icon={<ReceiptsIcon />} title="אין קליטות שדורשות החלטה">
-        <p>כאן תופיע רשימת מה שדורש החלטה היום: סחורה שנכנסה, עוד לא נמכרה, וחלון ההחזרה שלה עומד להיסגר.</p>
-        <p>הרשימה תתחיל להתמלא אחרי שתעודות הכניסה מקומקס ייטענו למערכת.</p>
-      </EmptyState>
+      <ReceiptsNav current="today" />
+      <TodayView data={data} decideAction={decideOnLine} doneAction={markDecisionDone} cancelAction={cancelDecision} />
     </Page>
   );
 }
