@@ -135,7 +135,13 @@ export type AuthAccountRow = {
 };
 
 /** חשבון שנרשם בכניסה ועוד אין לו שורה ב-app_users. */
-export type PendingAccount = { user_id: string; email: string | null; created_at: string | null };
+export type PendingAccount = {
+  user_id: string;
+  email: string | null;
+  created_at: string | null;
+  /** null: עוד לא נכנס אף פעם. למשל מי שהוזמן ועוד לא פתח את הקישור שבאימייל. */
+  last_sign_in_at: string | null;
+};
 
 /** מה שמערכת הכניסה יודעת על משתמש, להצגה לצד השורה שלו. */
 export type AccountInfo = { email: string | null; hasVerifiedMfa: boolean; lastSignInAt: string | null };

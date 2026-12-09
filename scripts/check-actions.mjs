@@ -3,7 +3,8 @@
  * בדיקה: כל פעולת שרת מתחילה בשומר הרשאה (ARCHITECTURE סעיף 5.3, שכבה 2).
  *
  * עובר על כל קובץ actions.ts תחת src ונכשל אם פונקציה מיוצאת לא מתחילה
- * ב-`await requireUser(...)`, `await requireRole(...)` או `await requireModule(...)`
+ * ב-`await requireUser(...)`, `await requireRole(...)`, `await requireModule(...)`
+ * או `await requireLinkSession(...)` (קביעת סיסמה מקישור באימייל, src/lib/auth/guards.ts)
  * כפקודה הראשונה בגוף שלה. "הראשונה" ולא "איפשהו": כך אי אפשר לקרוא קלט,
  * לגשת למסד או לצאת מוקדם לפני שהמשתמש נבדק.
  *
@@ -14,7 +15,7 @@ import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-export const GUARDS = ["requireUser", "requireRole", "requireModule"];
+export const GUARDS = ["requireUser", "requireRole", "requireModule", "requireLinkSession"];
 
 /**
  * קבצים שפטורים מהבדיקה, עם הסיבה. הרשימה צריכה להישאר באורך אחד.

@@ -12,6 +12,8 @@ describe("check-actions", () => {
     ok(`export async function save() { await requireUser(); }`);
     ok(`export const save = async () => { await requireModule("finance"); };`);
     ok(`async function save() { await requireUser(); }\nexport { save };`);
+    // קביעת סיסמה מקישור באימייל: השומר של המסך הזה בלבד.
+    ok(`export async function setPassword() { const session = await requireLinkSession(); return session.userId; }`);
   });
 
   it("מתעלם מפונקציות עזר שלא מיוצאות ומייצוא של טיפוסים", () => {

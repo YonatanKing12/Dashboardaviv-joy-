@@ -8,6 +8,7 @@ import {
   accountInfoById,
   mfaNote,
   pendingAccounts,
+  pendingNote,
   normalizeUserDraft,
   sortUsers,
   type UserCheckContext,
@@ -186,6 +187,16 @@ describe("sortUsers, isAccountId, mfaNote", () => {
     ];
     expect(pendingAccounts(accounts).map((a) => a.user_id)).toEqual([OWNER2, AGENT]);
     expect(pendingAccounts([accounts[0]!])).toEqual([]);
+    // מי שהוזמן ועוד לא פתח את הקישור מופיע ברשימה, עם "עוד לא נכנס".
+    expect(pendingAccounts(accounts)[1]).toEqual({
+      user_id: AGENT,
+      email: `${AGENT.slice(-1)}@example.com`,
+      created_at: "2026-12-05T08:00:00Z",
+      last_sign_in_at: null,
+    });
+    expect(pendingNote("5.12.2026", false)).toBe("נוצר ב-5.12.2026. עוד לא נכנס.");
+    expect(pendingNote("5.12.2026", true)).toContain("כבר נכנס");
+    expect(pendingNote(null, false)).toContain("לא ידוע");
     expect(accountInfoById(accounts).get(OWNER)).toEqual({
       email: `${OWNER.slice(-1)}@example.com`,
       hasVerifiedMfa: true,

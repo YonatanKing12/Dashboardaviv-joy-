@@ -173,11 +173,25 @@ type AccountLike = {
 /** מי נרשם במערכת הכניסה ועוד לא קיבל גישה, מהחדש לישן. */
 export function pendingAccounts(
   accounts: readonly AccountLike[],
-): Array<{ user_id: string; email: string | null; created_at: string | null }> {
+): Array<{ user_id: string; email: string | null; created_at: string | null; last_sign_in_at: string | null }> {
   return accounts
     .filter((account) => !account.has_app_user)
-    .map((account) => ({ user_id: account.user_id, email: account.email, created_at: account.created_at }))
+    .map((account) => ({
+      user_id: account.user_id,
+      email: account.email,
+      created_at: account.created_at,
+      last_sign_in_at: account.last_sign_in_at,
+    }))
     .sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""));
+}
+
+/**
+ * השורה שמתחת לחשבון ממתין. חשבון שהוזמן באימייל מופיע ברשימה מרגע ההזמנה, גם לפני
+ * שהאדם פתח את הקישור; "עוד לא נכנס" מבדיל אותו ממי שכבר קבע סיסמה ונכנס.
+ */
+export function pendingNote(createdOn: string | null, hasSignedIn: boolean): string {
+  const created = createdOn ? `נוצר ב-${createdOn}` : "תאריך היצירה לא ידוע";
+  return hasSignedIn ? `${created}. כבר נכנס, ומחכה לתפקיד.` : `${created}. עוד לא נכנס.`;
 }
 
 /** מה שמערכת הכניסה יודעת על כל חשבון, לפי מזהה המשתמש. */

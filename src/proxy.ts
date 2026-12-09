@@ -5,6 +5,10 @@
  * הדבר היחיד שלא עובר כאן הוא /_next/static: קובצי ה-JS וה-CSS שהבנייה מייצרת,
  * שבלעדיהם מסך הכניסה עצמו לא נטען. אין שם נתונים.
  *
+ * ‎/auth/confirm פתוח גם הוא: זה הנתיב שמקבל את קישור ההזמנה או האיפוס מהאימייל,
+ * ומי שלוחץ עליו עוד לא מחובר. הוא לא מציג דבר ולא קורא נתונים: מאמת את האסימון מול
+ * Supabase ומפנה. ההתאמה מדויקת לנתיב הזה בלבד. ‎/set-password כבר דורש session.
+ *
  * ‎/api/cron לא נבדק מול session אלא מול CRON_SECRET, ונכשל ב-401 גם כשהסוד לא מוגדר.
  *
  * ה-proxy בודק רק "מחובר או לא". מי רשאי לראות מה נבדק בכל עמוד ובכל
@@ -12,6 +16,7 @@
  */
 import { NextResponse, type NextRequest } from "next/server";
 import { isCronPath, isValidCronAuthorization } from "@/lib/auth/cron";
+import { CONFIRM_PATH } from "@/lib/auth/link";
 import { refreshSession } from "@/lib/supabase/proxy";
 
 const LOGIN_PATH = "/login";
@@ -45,6 +50,14 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     (pathname === "/dev" || pathname.startsWith("/dev/") || pathname.startsWith("/_next/"))
   ) {
     return NextResponse.next({ request });
+  }
+
+  // קישור מהאימייל: עובר בלי session. ה-session הקיים (אם יש) לא מרוענן כאן,
+  // כי הנתיב עצמו מחליף אותו ב-session של בעל הקישור.
+  if (pathname === CONFIRM_PATH) {
+    const passthrough = NextResponse.next({ request });
+    passthrough.headers.set("Cache-Control", "private, no-store");
+    return passthrough;
   }
 
   const { userId, response } = await refreshSession(request);

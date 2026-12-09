@@ -8,6 +8,7 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth/guards";
+import { MFA_NEXT_SET_PASSWORD, SET_PASSWORD_PATH } from "@/lib/auth/link";
 import { homePathFor } from "@/lib/auth/permissions";
 import { createServerSupabase } from "@/lib/supabase/server";
 
@@ -56,6 +57,10 @@ export async function verifyCode(_previous: VerifyState, formData: FormData): Pr
   const supabase = await createServerSupabase();
   const { error } = await supabase.auth.mfa.challengeAndVerify(parsed.data);
   if (error) return { error: "הקוד לא התקבל. בדקו שהשעון בטלפון מדויק ונסו את הקוד הבא." };
+
+  // מי שהגיע לכאן מקישור איפוס חוזר לקביעת הסיסמה. הערך היחיד שמתקבל הוא הקבוע הזה,
+  // והיעד שמור בעצמו (requireLinkSession), כך ששדה מזויף לא פותח שום דבר.
+  if (formData.get("next") === MFA_NEXT_SET_PASSWORD) redirect(SET_PASSWORD_PATH);
 
   redirect(homePathFor(user.role));
 }

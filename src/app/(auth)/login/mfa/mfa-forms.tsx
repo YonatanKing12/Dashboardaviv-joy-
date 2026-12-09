@@ -6,12 +6,20 @@ import { startEnrollment, verifyCode, type EnrollState, type VerifyState } from 
 
 const VERIFY_INITIAL: VerifyState = { error: null };
 
-function CodeForm({ factorId, submitLabel }: { factorId: string; submitLabel: string }) {
+type CodeFormProps = {
+  factorId: string;
+  submitLabel: string;
+  /** לאן ממשיכים אחרי הקוד, כשלא למסך הבית. הפעולה מקבלת רק ערך קבוע אחד. */
+  next?: string | null;
+};
+
+function CodeForm({ factorId, submitLabel, next }: CodeFormProps) {
   const [state, action, pending] = useActionState(verifyCode, VERIFY_INITIAL);
 
   return (
     <form action={action} className="flex flex-col gap-5" noValidate>
       <input type="hidden" name="factorId" value={factorId} />
+      {next ? <input type="hidden" name="next" value={next} /> : null}
       <Field label="קוד מאפליקציית האימות" hint="שש ספרות. הקוד מתחלף כל חצי דקה." error={state.error}>
         <Input
           name="code"
@@ -33,8 +41,8 @@ function CodeForm({ factorId, submitLabel }: { factorId: string; submitLabel: st
 }
 
 /** כניסה רגילה: למשתמש כבר יש אפליקציית אימות רשומה. */
-export function ChallengeForm({ factorId }: { factorId: string }) {
-  return <CodeForm factorId={factorId} submitLabel="אימות וכניסה" />;
+export function ChallengeForm({ factorId, next = null }: { factorId: string; next?: string | null }) {
+  return <CodeForm factorId={factorId} submitLabel={next ? "אימות והמשך" : "אימות וכניסה"} next={next} />;
 }
 
 /** פעם ראשונה: סריקת קוד QR ואז אימות. */

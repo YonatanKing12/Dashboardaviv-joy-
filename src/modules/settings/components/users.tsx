@@ -4,7 +4,7 @@ import { formatDate } from "@/lib/format";
 import { BackLink, Badge, ButtonLink, EmptyState, Notice, Page, Section } from "@/ui";
 import { SettingsIcon } from "@/ui/icons";
 import { storeLabel } from "../domain/stores";
-import { accountInfoById, sortUsers } from "../domain/users";
+import { accountInfoById, pendingNote, sortUsers } from "../domain/users";
 import type { AccountInfo, AppUserRow, AuthAccountRow, EmployeeRow, PendingAccount, StoreRow } from "../types";
 import type { Option, SaveAction } from "./form-parts";
 import { Lede, RowLink, RowList } from "./parts";
@@ -73,14 +73,20 @@ export function UsersScreen({ basePath, users, stores, accounts, pending }: User
 
       {pending && pending.length > 0 ? (
         <Section title="ממתינים לאישור">
-          <p className="max-w-prose text-ink-muted">נרשמו ועוד לא קיבלו תפקיד. עד שתאשר, הם לא רואים שום דבר.</p>
+          <p className="max-w-prose text-ink-muted">
+            יש להם חשבון כניסה ועוד לא קיבלו תפקיד. עד שתאשר, הם לא רואים שום דבר. מי שהוזמן באימייל מופיע כאן
+            מיד, גם לפני שקבע סיסמה, ואפשר לאשר אותו כבר עכשיו.
+          </p>
           <RowList label="חשבונות שממתינים לאישור">
             {pending.map((account) => (
               <RowLink
                 key={account.user_id}
                 href={`${newHref}?account=${account.user_id}`}
                 title={account.email ?? "חשבון בלי כתובת אימייל"}
-                detail={account.created_at ? `נרשם ב-${formatDate(account.created_at)}` : "תאריך ההרשמה לא ידוע"}
+                detail={pendingNote(
+                  account.created_at ? formatDate(account.created_at) : null,
+                  account.last_sign_in_at !== null,
+                )}
                 aside={<Badge tone="warning">ממתין</Badge>}
               />
             ))}
