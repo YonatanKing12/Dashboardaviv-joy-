@@ -1,23 +1,23 @@
 import type { Metadata } from "next";
 import { requireModule } from "@/lib/auth";
-import { EmptyState, Page } from "@/ui";
-import { PortalIcon } from "@/ui/icons";
+import { Page } from "@/ui";
+import { PortalView } from "@/modules/payroll/components/portal-view";
+import { getPortalScreen } from "@/modules/payroll/queries";
 
 export const metadata: Metadata = { title: "האזור שלי" };
 
 /**
- * שלד. הפורטל מרכיב רכיבים מ-src/modules/payroll (יעדים, בונוס, שכר)
- * ומ-src/modules/cellcom (רישום מכירה). הסוכן רואה רק את הנתונים של עצמו; RLS אוכף.
+ * האזור האישי של העובד: איפה הוא עומד מול היעדים, כמה בונוס צבר ומה חסר למדרגה הבאה.
+ * העובד מחובר בחשבון שלו (בלי קוד), ורואה רק את עצמו; ה-RLS אוכף.
+ * רישום מכירת סלקום נמצא ב-‎/portal/cellcom (מודול הסלקום); כאן רק הקישור אליו.
  */
 export default async function PortalPage() {
   await requireModule("portal");
+  const screen = await getPortalScreen();
 
   return (
     <Page>
-      <EmptyState icon={<PortalIcon />} title="האזור האישי עוד לא מוכן">
-        <p>כאן יופיעו היעדים שלך, הבונוס שנצבר החודש והמכירות שרשמת, וכאן תירשם מכירת סלקום חדשה.</p>
-        <p>המסך ייפתח כשמנהל המערכת יגדיר יעדים וכללי בונוס.</p>
-      </EmptyState>
+      <PortalView period={screen.period} own={screen.own} todayTargets={screen.todayTargets} />
     </Page>
   );
 }
