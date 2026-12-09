@@ -16,6 +16,7 @@
  *   עובדים   שם ושיוך של עובד קיים אינם נדרסים: בעל המערכת עורך אותם במסך ההגדרות.
  *            הצינור משלים רק את המזהים של קומקס, ויוצר עובדים חדשים.
  */
+import { addDays, israelDate } from "./dates";
 import { belongsToFileDate, isPseudoItemCode } from "./row-policy";
 import { round2, round3 } from "./text";
 import type {
@@ -26,9 +27,14 @@ import type {
   KupaLineRow,
   ParseIssue,
   ProductRow,
+  ProductSupplierCoreRow,
+  ProductSupplierRow,
   SaleLineCoreRow,
   SalesDailyCoreRow,
+  StockBalanceRow,
+  StockDailyCoreRow,
   StoreRow,
+  SupplierRow,
   UnitCost,
 } from "./types";
 
@@ -218,6 +224,92 @@ export function resolveSaleLines(
   return { rows, headerIssues, lineIssues };
 }
 
+// ───────────────────────── תמונת מלאי ─────────────────────────
+
+export type SnapshotDate = { ok: true; date: string } | { ok: false; reason: string };
+
+/**
+ * היום שתמונת המלאי שבקובץ היתרות שייכת לו.
+ *
+ * שם הקובץ נושא את ה-1 בחודש, אבל התוכן הוא היתרה ברגע שקומקס כתב את הקובץ (ראו
+ * parsers/stock.ts). לכן היום נקבע לפי מועד השינוי של הקובץ בשרת, בשעון ישראל.
+ * הנחה שלא אומתה: קומקס כותב את הקובץ בייצוא הלילי, לפני חצות. אם הייצוא רץ אחרי
+ * חצות, התמונה תירשם על היום שאחרי.
+ *
+ * בלי מועד שינוי, או כשהמועד מחוץ לחודש של הקובץ (קובץ של חודש שעבר שנכתב שוב
+ * אחרי שהחודש נגמר), אין דרך לדעת לאיזה יום היתרה שייכת, ולא מנחשים: הקובץ נוחת
+ * ב-raw ושום דבר לא נכתב ל-core.
+ */
+export function snapshotDate(fileDate: string, modifiedAt: Date | null, today: string): SnapshotDate {
+  if (modifiedAt === null || Number.isNaN(modifiedAt.getTime())) {
+    return { ok: false, reason: "השרת לא דיווח מתי הקובץ נכתב, ולכן לא ידוע לאיזה יום היתרות שייכות" };
+  }
+  const date = israelDate(modifiedAt);
+  if (date.slice(0, 7) !== fileDate.slice(0, 7)) {
+    return {
+      ok: false,
+      reason: `הקובץ שייך לחודש ${fileDate.slice(0, 7)} ונכתב ב-${date}, ולכן לא ידוע לאיזה יום היתרות שייכות`,
+    };
+  }
+  if (date > addDays(today, 1)) return { ok: false, reason: `מועד הכתיבה של הקובץ (${date}) מאוחר מהיום` };
+  return { ok: true, date };
+}
+
+/**
+ * Prt_ItrotStore → core.stock_daily. יתרה אפס אינה נכתבת (ואינה שגיאה). שורה שהחודש
+ * שלה שונה מהחודש של הקובץ, או שהמחסן או הפריט שלה אינם מוכרים, נדחית.
+ */
+export function resolveStockSnapshot(
+  parsed: readonly StockBalanceRow[],
+  ctx: { stockDate: string; fileDate: string; storeIds: IdMap; productIds: IdMap },
+): ResolvedRows<StockDailyCoreRow> & { zeroRows: number } {
+  const issues: ParseIssue[] = [];
+  const rows: StockDailyCoreRow[] = [];
+  const seen = new Set<string>();
+  const fileYear = Number(ctx.fileDate.slice(0, 4));
+  const fileMonth = Number(ctx.fileDate.slice(5, 7));
+  let zeroRows = 0;
+
+  for (const row of parsed) {
+    if (row.year !== fileYear || row.month !== fileMonth) {
+      issues.push(
+        rejected(row.lineNo, `החודש של השורה (${row.month}/${row.year}) שונה מהחודש של הקובץ (${fileMonth}/${fileYear})`),
+      );
+      continue;
+    }
+    const qty = round3(row.qty);
+    if (qty === 0) {
+      zeroRows += 1;
+      continue;
+    }
+    const storeId = ctx.storeIds.get(row.comaxStoreId);
+    if (storeId === undefined) {
+      issues.push(rejected(row.lineNo, unknownStoreReason(row.comaxStoreId)));
+      continue;
+    }
+    const productId = ctx.productIds.get(row.comaxItemId);
+    if (productId === undefined) {
+      issues.push(rejected(row.lineNo, `פריט ${row.comaxItemId} אינו רשום במוצרים`));
+      continue;
+    }
+    const key = `${storeId}|${productId}`;
+    if (seen.has(key)) {
+      issues.push(rejected(row.lineNo, `יתרה לפריט ${row.comaxItemId} במחסן ${row.comaxStoreId} מופיעה פעמיים`));
+      continue;
+    }
+    seen.add(key);
+    rows.push({
+      stock_date: ctx.stockDate,
+      store_id: storeId,
+      product_id: productId,
+      qty,
+      unit_cost: null,
+      stock_value: null,
+    });
+  }
+  return { rows, issues, zeroRows };
+}
+
 // ───────────────────────── קובצי אב ─────────────────────────
 
 export type ExistingStore = { id: number; comaxCode: number; comaxStoreId: number | null };
@@ -325,6 +417,101 @@ export function planEmployeeUpserts(
     }
   }
   return { links, inserts, issues };
+}
+
+export type ExistingSupplier = { id: number; comaxCode: number | null; comaxSupplierId: number | null };
+export type SupplierUpsert = { comax_code: number; comax_supplier_id: number; name: string };
+
+/**
+ * Suppliers.txt → core.suppliers, לפי מספר הספק (המפתח הטבעי). נכתבים רק המזהה הפנימי
+ * והשם; "ספק כללי" ו"פעיל" לא נשלחים ולכן לא משתנים. כמו במחסנים, מיפוי קיים בין
+ * מספר ספק למזהה פנימי אינו משתנה מעצמו: שורה שסותרת אותו נדחית, כי המזהה הפנימי
+ * הוא מה שמקשר פריטים (ובהמשך תעודות) לספק.
+ */
+export function planSupplierUpserts(
+  fileRows: readonly SupplierRow[],
+  existing: readonly ExistingSupplier[],
+): { upserts: SupplierUpsert[]; issues: ParseIssue[] } {
+  const byCode = new Map<number, ExistingSupplier>();
+  const codeByInternalId = new Map<number, number | null>();
+  for (const s of existing) {
+    if (s.comaxCode !== null) byCode.set(s.comaxCode, s);
+    if (s.comaxSupplierId !== null) codeByInternalId.set(s.comaxSupplierId, s.comaxCode);
+  }
+
+  const upserts: SupplierUpsert[] = [];
+  const issues: ParseIssue[] = [];
+  for (const row of fileRows) {
+    const current = byCode.get(row.comaxCode);
+    if (current && current.comaxSupplierId !== null && current.comaxSupplierId !== row.comaxSupplierId) {
+      issues.push(
+        rejected(
+          row.lineNo,
+          `ספק מספר ${row.comaxCode} רשום עם מזהה פנימי ${current.comaxSupplierId}, והקובץ אומר ${row.comaxSupplierId}. המיפוי לא שונה`,
+        ),
+      );
+      continue;
+    }
+    if (codeByInternalId.has(row.comaxSupplierId) && codeByInternalId.get(row.comaxSupplierId) !== row.comaxCode) {
+      const holder = codeByInternalId.get(row.comaxSupplierId);
+      issues.push(
+        rejected(
+          row.lineNo,
+          `המזהה הפנימי ${row.comaxSupplierId} כבר שייך לספק ${holder === null ? "בלי מספר" : `מספר ${holder}`}, והקובץ משייך אותו למספר ${row.comaxCode}. המיפוי לא שונה`,
+        ),
+      );
+      continue;
+    }
+    codeByInternalId.set(row.comaxSupplierId, row.comaxCode);
+    upserts.push({ comax_code: row.comaxCode, comax_supplier_id: row.comaxSupplierId, name: row.name });
+  }
+  return { upserts, issues };
+}
+
+/**
+ * Prt_Spk.txt → core.product_suppliers. שורה שהפריט או הספק שלה אינם רשומים נדחית.
+ * צירוף שחוזר פעמיים נכתב פעם אחת. לפריט יש לכל היותר ספק ראשי אחד (אילוץ במסד):
+ * אם הקובץ מסמן שניים, הראשון נשאר והשני נכתב כספק רגיל, עם אזהרה.
+ */
+export function resolveProductSuppliers(
+  parsed: readonly ProductSupplierRow[],
+  ctx: { productIds: IdMap; supplierIds: IdMap },
+): ResolvedRows<ProductSupplierCoreRow> {
+  const issues: ParseIssue[] = [];
+  const byPair = new Map<string, ProductSupplierCoreRow>();
+  const primaryOf = new Map<number, number>();
+
+  for (const row of parsed) {
+    const productId = ctx.productIds.get(row.comaxItemId);
+    if (productId === undefined) {
+      issues.push(rejected(row.lineNo, `פריט ${row.comaxItemId} אינו רשום במוצרים`));
+      continue;
+    }
+    const supplierId = ctx.supplierIds.get(row.comaxSupplierId);
+    if (supplierId === undefined) {
+      issues.push(rejected(row.lineNo, `ספק עם מזהה פנימי ${row.comaxSupplierId} אינו רשום בספקים`));
+      continue;
+    }
+    let isPrimary = row.isPrimary;
+    if (isPrimary) {
+      const holder = primaryOf.get(productId);
+      if (holder !== undefined && holder !== supplierId) {
+        issues.push({
+          lineNo: row.lineNo,
+          severity: "warning",
+          reason: `לפריט ${row.comaxItemId} מסומנים שני ספקים ראשיים; הראשון נשאר ראשי`,
+        });
+        isPrimary = false;
+      } else {
+        primaryOf.set(productId, supplierId);
+      }
+    }
+    const key = `${productId}|${supplierId}`;
+    const prev = byPair.get(key);
+    if (prev) prev.is_primary = prev.is_primary || isPrimary;
+    else byPair.set(key, { product_id: productId, supplier_id: supplierId, is_primary: isPrimary });
+  }
+  return { rows: [...byPair.values()], issues };
 }
 
 export type ProductUpsert = {

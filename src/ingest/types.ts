@@ -66,6 +66,22 @@ export type ProductGroupRow = {
   name: string;
 };
 
+/** Suppliers.txt: ספקים. זהות בלבד; אין בקובץ אנשי קשר, והמפענח לא קורא שום עמודה אחרת. */
+export type SupplierRow = {
+  lineNo: number;
+  comaxSupplierId: number; // עמודה 1: מזהה פנימי. זה המספר שב-Prt_Spk.txt
+  comaxCode: number; // עמודה 2: מספר הספק כפי שמוצג בקומקס
+  name: string; // עמודה 3
+};
+
+/** Prt_Spk.txt: איזה ספק מספק איזה פריט. */
+export type ProductSupplierRow = {
+  lineNo: number;
+  comaxItemId: number; // עמודה 1: מזהה פנימי של הפריט
+  comaxSupplierId: number; // עמודה 2: מזהה פנימי של הספק (עמודה 1 ב-Suppliers.txt)
+  isPrimary: boolean; // עמודה 3: "כן" = הספק הראשי של הפריט
+};
+
 // ───────────────────────── קובצי תנועות ─────────────────────────
 
 /** שורה מ-DailySales_{date}.txt. */
@@ -100,6 +116,16 @@ export type KupaLineRow = {
   listPrice: number | null; // עמודה 9
 };
 
+/** שורה מ-Prt_ItrotStore_{date}.txt: יתרת פריט במחסן. */
+export type StockBalanceRow = {
+  lineNo: number;
+  comaxItemId: number; // עמודה 1: מזהה פנימי של הפריט
+  comaxStoreId: number; // עמודה 2: מספר פנימי מ-Store.txt
+  year: number; // עמודה 3
+  month: number; // עמודה 4
+  qty: number; // עמודה 5: היתרה, עם סימן
+};
+
 // ───────────────────────── שורות core ─────────────────────────
 
 export type CostKind = "moving_avg" | "last_purchase" | "supplier_list";
@@ -129,5 +155,18 @@ export type SaleLineCoreRow = {
   discount_pct: number | null;
   cost: number | null;
 };
+
+/** שורה ל-core.stock_daily. עלות ושווי ריקים: בקובץ היתרות אין עלות שאפשר לסמוך עליה. */
+export type StockDailyCoreRow = {
+  stock_date: string;
+  store_id: number;
+  product_id: number;
+  qty: number;
+  unit_cost: number | null;
+  stock_value: number | null;
+};
+
+/** שורה ל-core.product_suppliers. */
+export type ProductSupplierCoreRow = { product_id: number; supplier_id: number; is_primary: boolean };
 
 export type UnitCost = { unitCost: number; kind: CostKind };

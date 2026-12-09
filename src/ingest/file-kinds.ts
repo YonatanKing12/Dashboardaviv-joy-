@@ -79,8 +79,9 @@ export const FILE_KINDS: readonly FileKindDef[] = [
   def("store", "master", "parse", ["Store.txt"]),
   def("sochen", "master", "parse", ["Sochen.txt", "Sochens.txt"]),
   def("snif", "master", "land", ["Snif.txt"]),
-  def("suppliers", "master", "land", ["Suppliers.txt"]),
-  def("prt_spk", "master", "land", ["Prt_Spk.txt"]),
+  // ספקים לפני הקישור פריט-ספק, ושניהם אחרי הפריטים (מפתחות זרים).
+  def("suppliers", "master", "parse", ["Suppliers.txt"]),
+  def("prt_spk", "master", "parse", ["Prt_Spk.txt"]),
   def("customers", "master", "blocked", ["Customers.txt"]),
   def("users", "master", "blocked", ["Users.txt"]),
   // קובצי תנועות.
@@ -88,9 +89,10 @@ export const FILE_KINDS: readonly FileKindDef[] = [
   def("kupa_doc_header", "dated", "parse", ["KupaDoc_Header_{date}.txt", "Header_KupaDoc_{date}.txt"]),
   def("kupa_doc_lines", "dated", "parse", ["KupaDoc_Lines_{date}.txt", "Lines_KupaDoc_{date}.txt"]),
   def("price_lists_items", "dated", "land", ["PriceListsItems_{date}.txt"]),
-  // לפי ההזמנה: "העברות בין מחסנים". שינויים, לא תמונת מלאי.
+  // תנועות בין מחסנים (העברות ותיקוני ספירה), לא תמונת מלאי. אומת מול קבצים; אין לו יעד ב-core.
   def("daily_inventory", "dated", "land", ["DailyInventory_{date}.txt"]),
-  def("prt_itrot_store", "dated", "land", ["Prt_ItrotStore_{date}.txt", "ItrotStore_Prt_{date}.txt"]),
+  // יתרות לפי פריט ומחסן: תמונת המלאי. קובץ אחד לחודש, שקומקס כותב מחדש (ראו SNAPSHOT_KINDS).
+  def("prt_itrot_store", "dated", "parse", ["Prt_ItrotStore_{date}.txt", "ItrotStore_Prt_{date}.txt"]),
   def("daily_buy", "dated", "land", ["DailyBuy_{date}.txt"]),
   // תעודות כניסה (270). כאן יתחבר המפענח של תעודות הכניסה: parsers/receipts.ts.
   def("doc270_lines", "dated", "land", ["Doc270_Lines_{date}.txt", "Lines_270Doc_{date}.txt"]),
@@ -103,6 +105,12 @@ export const FILE_KINDS: readonly FileKindDef[] = [
   def("hechzer_spk_lines", "dated", "land", ["HechzerSpk_Lines_{date}.txt", "Lines_HechzerSpk_{date}.txt"]),
   def("htnu", "dated", "land", ["Htnu_{date}.txt"]),
 ];
+
+/**
+ * קבצים ששמם נושא את ה-1 בחודש ותוכנם מתעדכן במהלך החודש (יתרות המלאי). הם נבדקים
+ * שוב בכל ריצה רגילה גם אחרי שנחתו, אחרת המלאי היה נשאר כפי שהיה בנחיתה הראשונה.
+ */
+export const SNAPSHOT_KINDS: readonly FileKind[] = ["prt_itrot_store"];
 
 /** קובצי התנועות שבלעדיהם יום נחשב חסר. */
 export const REQUIRED_DAILY_KINDS: readonly FileKind[] = ["daily_sales", "kupa_doc_header", "kupa_doc_lines"];

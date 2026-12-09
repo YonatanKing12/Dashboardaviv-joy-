@@ -15,6 +15,9 @@
  * raw.parse_errors, אבל לא מורידות את הריצה ל-partial: שורה פגומה אחת ב-Prt.txt
  * הייתה משאירה את "מעודכן עד" תקוע לתמיד.
  *
+ * מלאי: קובץ היתרות (Prt_ItrotStore) נבדק בכל ריצה, וכשתוכנו השתנה הוא נכתב כתמונת
+ * מלאי של היום שבו קומקס כתב אותו (processStockSnapshot). ימים קודמים לא נמחקים.
+ *
  * הרצה חוזרת: קובץ שכבר נחת ופוענח בלי שגיאות, ותוכנו לא השתנה (sha256), מדולג.
  * קובץ שהשתנה מחליף את היום שלו ב-raw וב-core. לכן אותה ריצה פעמיים נותנת אותה
  * תוצאה, והשלמת טווח שנקטעה ממשיכה מהמקום שבו נעצרה.
@@ -27,13 +30,19 @@ import { fileKindDef } from "./file-kinds";
 import { FtpFileMissingError, type FtpClient } from "./ftp/client";
 import { parseAgents, parseDepartments, parseProductGroups, parseProducts, parseStores } from "./parsers/masters";
 import { parseDailySales, parseKupaHeaders, parseKupaLines } from "./parsers/sales";
+import { parseStockBalances } from "./parsers/stock";
+import { parseProductSuppliers, parseSuppliers } from "./parsers/suppliers";
 import { earliestRelevantDate, landedKey, planWork, type DateRange, type PlannedFile } from "./plan";
 import {
   planEmployeeUpserts,
   planProductUpserts,
   planStoreUpserts,
+  planSupplierUpserts,
   resolveDailySales,
+  resolveProductSuppliers,
   resolveSaleLines,
+  resolveStockSnapshot,
+  snapshotDate,
   unitCostsOn,
   unknownItemIds,
 } from "./resolve";
@@ -321,6 +330,29 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
         });
         break;
       }
+      case "suppliers": {
+        const parsed = parseSuppliers(landed.text);
+        rowsParsed = parsed.rows.length;
+        written = await writeCore([landed], async () => {
+          const plan = planSupplierUpserts(parsed.rows, await db.loadSuppliers());
+          issues = [...parsed.issues, ...plan.issues];
+          return db.upsertSuppliers(plan.upserts);
+        });
+        break;
+      }
+      case "prt_spk": {
+        const parsed = parseProductSuppliers(landed.text);
+        rowsParsed = parsed.rows.length;
+        written = await writeCore([landed], async () => {
+          const [productIds, suppliers] = await Promise.all([db.loadProductIds(), db.loadSuppliers()]);
+          const supplierIds = new Map<number, number>();
+          for (const s of suppliers) if (s.comaxSupplierId !== null) supplierIds.set(s.comaxSupplierId, s.id);
+          const resolved = resolveProductSuppliers(parsed.rows, { productIds, supplierIds });
+          issues = [...parsed.issues, ...resolved.issues];
+          return db.upsertProductSuppliers(resolved.rows);
+        });
+        break;
+      }
       default:
         throw new StepError("core", new Error(`אין מפענח לסוג ${file.kind}`));
     }
@@ -542,6 +574,79 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
     );
   }
 
+  /**
+   * קובץ היתרות → תמונת מלאי ליום אחד ב-core.stock_daily.
+   * היום נקבע לפי מועד הכתיבה של הקובץ בשרת (snapshotDate); כשאי אפשר לקבוע אותו,
+   * הקובץ נוחת ב-raw ושום דבר לא נכתב ל-core.
+   */
+  async function processStockSnapshot(
+    ftp: FtpClient,
+    file: PlannedFile,
+    fileDate: string,
+    lookups: Lookups,
+    landedFiles: ReadonlyMap<string, LandedFile>,
+  ): Promise<void> {
+    const bytes = await download(ftp, file);
+    if (bytes === null) return;
+    if (isBlankText(decodeFileBytes(bytes).text)) return; // קומקס יוצר קבצים ריקים וממלא אותם אחר כך
+    const sha = sha256Hex(bytes);
+    const dated = snapshotDate(fileDate, file.modifiedAt, options.today);
+    const prev = landedFiles.get(landedKey(file.kind, fileDate));
+    // אותו תוכן שכבר נטען, או אותו תוכן שגם הפעם אין דרך לקבוע לו יום: אין מה לעשות.
+    if (unchanged(landedFiles, file.kind, fileDate, sha) || (!dated.ok && prev?.sha256 === sha)) {
+      summary.filesUnchanged += 1;
+      return;
+    }
+
+    const landed = await land(file, fileDate, bytes, sha);
+    if (!dated.ok) {
+      // קובץ של החודש הנוכחי שאי אפשר לתארך פירושו שהמלאי לא מתעדכן. קובץ ישן הוא רק הערה.
+      if (fileDate.slice(0, 7) === options.today.slice(0, 7)) degraded = true;
+      summary.notes.push(`${file.name}: ${dated.reason}. המלאי לא עודכן מהקובץ הזה`);
+      await closeFile(landed, { parseStatus: "landed", rowsParsed: null, rowsFailed: null, errorMessage: dated.reason }, []);
+      return;
+    }
+    const stockDate = dated.date;
+
+    const parsed = parseStockBalances(landed.text);
+    const result = await writeCore([landed], async () => {
+      const stubIssues = await ensureProducts(lookups, parsed.rows);
+      const resolved = resolveStockSnapshot(parsed.rows, { stockDate, fileDate, ...lookups });
+      const issues = [...parsed.issues, ...stubIssues, ...resolved.issues];
+      if (!canReplaceDay(resolved.rows.length)) return { issues, written: null, zeroRows: resolved.zeroRows };
+      const replaced = await db.replaceStockDay(stockDate, resolved.rows, runId);
+      return { issues, written: replaced.written, zeroRows: resolved.zeroRows };
+    });
+
+    const rejected = countRejected(result.issues);
+    if (rejected > 0) degraded = true;
+    if (result.written === null) {
+      degraded = true;
+      summary.notes.push(`${file.name}: אין אף יתרה תקינה. המלאי הקיים ליום ${stockDate} לא הוחלף`);
+      await closeFile(
+        landed,
+        { parseStatus: "failed", rowsParsed: 0, rowsFailed: rejected, errorMessage: "אין אף יתרה תקינה; המלאי לא הוחלף" },
+        result.issues,
+      );
+      return;
+    }
+    summary.rowsCore += result.written;
+    coreTouched = true;
+    steps.push({
+      step: "stock",
+      file: file.name,
+      modifiedAt: file.modifiedAt?.toISOString() ?? null,
+      stockDate,
+      rows: result.written,
+      zeroRows: result.zeroRows,
+    });
+    await closeFile(
+      landed,
+      { parseStatus: "parsed", rowsParsed: result.written, rowsFailed: rejected, errorMessage: null },
+      result.issues,
+    );
+  }
+
   /** קובץ שאין לו מפענח: נוחת ב-raw כפי שהוא. */
   async function processLandOnly(
     ftp: FtpClient,
@@ -632,6 +737,8 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
             lookups,
             plan.landed,
           );
+          const stock = byKind.get("prt_itrot_store");
+          if (stock) await processStockSnapshot(connection, stock, day.date, lookups, plan.landed);
           for (const file of day.files) {
             if (fileKindDef(file.kind).handling !== "land") continue;
             if (outOfTime()) {

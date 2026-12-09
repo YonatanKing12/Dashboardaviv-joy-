@@ -21,7 +21,7 @@ import { describe, expect, it } from "vitest";
 import { addDays, israelDate, toComaxFileDate } from "../dates";
 import { MemoryFtp } from "../ftp/client";
 import { runIngest } from "../run";
-import { file, headerRow, lineRow, prtRow, salesRow } from "../test-fixtures";
+import { file, headerRow, lineRow, prtRow, prtSpkRow, salesRow, stockRow, supplierRow } from "../test-fixtures";
 import { createSupabaseIngestDb, rawLineBatches } from "./supabase";
 
 const PORT = process.env.INGEST_TEST_PGPORT;
@@ -130,7 +130,8 @@ const testSales = `
   where s.sale_date = date '${TODAY}' and st.comax_code in (9301, 9305)`;
 const testLines = `from core.sale_lines l where l.comax_doc_id in (970001, 970002)`;
 
-describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיות בסכמה ingest", () => {
+// כל קריאה כאן היא תהליך psql, וריצה שלמה היא עשרות קריאות: יותר מברירת המחדל של vitest.
+describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיות בסכמה ingest", { timeout: 60_000 }, () => {
   it("ריצה שלמה פעמיים: היום מוחלף, ושורה שנעלמה מהקובץ נעלמת מהמסד", async () => {
     const db = createSupabaseIngestDb(client);
     const run = (files: Record<string, string>) =>
@@ -199,6 +200,85 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
     expect(psql(`select count(*), bool_or(l.comax_line_id = 2) ${testLines}`)).toBe("2|f");
     expect(psql(`select last_run_status from mart.data_status`)).toBe("success");
     expect(psql(`select count(*) from raw.ingest_runs where status = 'running'`)).toBe("0");
+  });
+
+  it("ספקים, קישור פריט-ספק ותמונת מלאי: ריצה שלמה פעמיים", async () => {
+    const db = createSupabaseIngestDb(client);
+    const month = `${TODAY.slice(0, 7)}-01`;
+    const stockFile = `Prt_ItrotStore_${toComaxFileDate(month)}.txt`;
+    const run = (suppliers: string, links: string, stock: string) => {
+      const ftp = new MemoryFtp({ ...MASTERS, "Suppliers.txt": suppliers, "Prt_Spk.txt": links });
+      ftp.put(stockFile, stock, new Date()); // נכתב "עכשיו": התמונה שייכת להיום
+      return runIngest({ db, connectFtp: async () => ftp }, { trigger: "manual", today: TODAY, lookbackDays: 0 });
+    };
+    const ym = TODAY.slice(0, 7);
+    const testSuppliers = `from core.suppliers s where s.comax_code in (9601, 9602)`;
+    const testLinks = `
+      from core.product_suppliers ps
+      join core.products p on p.id = ps.product_id
+      join core.suppliers s on s.id = ps.supplier_id
+      where p.comax_item_id in (91001, 91002)`;
+    const testStock = `
+      from core.stock_daily sd
+      join core.stores st on st.id = sd.store_id
+      join core.products p on p.id = sd.product_id
+      where sd.stock_date = date '${TODAY}' and st.comax_code in (9301, 9305)`;
+
+    const first = await run(
+      file(supplierRow(96010, 9601, "ספק לבדיקה א"), supplierRow(96020, 9602, "ספק לבדיקה ב")),
+      file(prtSpkRow(91001, 96010, true), prtSpkRow(91001, 96020, false), prtSpkRow(91002, 96020, true), prtSpkRow(91002, 96999, false)),
+      file(
+        stockRow(91001, 9303, ym, "4.0", "-512.8200", "4.0"),
+        stockRow(91002, 9303, ym, "0.0", "48747.5200", "-120.0"),
+        stockRow(91002, 9312, ym, "-2.0"),
+      ),
+    );
+    expect(first.error).toBeNull();
+    expect(first.status).toBe("success");
+    expect(psql(`select string_agg(s.comax_code || ':' || s.comax_supplier_id || ':' || s.name, ',' order by s.comax_code) ${testSuppliers}`)).toBe(
+      "9601:96010:ספק לבדיקה א,9602:96020:ספק לבדיקה ב",
+    );
+    expect(psql(`select string_agg(p.comax_item_id || '>' || s.comax_code || ':' || ps.is_primary, ',' order by p.comax_item_id, s.comax_code) ${testLinks}`)).toBe(
+      "91001>9601:true,91001>9602:false,91002>9602:true",
+    );
+    expect(psql(`select count(*), sum(sd.qty)::float, bool_and(sd.unit_cost is null and sd.stock_value is null), bool_and(sd.ingest_run_id = ${first.runId}) ${testStock}`)).toBe(
+      "2|2|t|t",
+    );
+    expect(
+      psql(`select string_agg(f.kind || ':' || f.parse_status || ':' || coalesce(f.rows_failed, 0), ',' order by f.kind) from raw.files f
+            where (f.kind in ('suppliers', 'prt_spk') and f.business_date = date '${TODAY}')
+               or (f.kind = 'prt_itrot_store' and f.business_date = date '${month}')`),
+    ).toBe("prt_itrot_store:parsed:0,prt_spk:parsed:1,suppliers:parsed:0");
+    // mart קורא את תמונת המלאי האחרונה; מחסן שלא סווג אינו נספר במלאי הרשת.
+    expect(psql(`select stock_through from mart.data_status`)).toBe(TODAY);
+    expect(
+      psql(`select t.stock_qty::float from mart.product_store_stats t join core.products p on p.id = t.product_id join core.stores st on st.id = t.store_id
+            where p.comax_item_id = 91001 and st.comax_code = 9301`),
+    ).toBe("4");
+    expect(psql(`select t.stock_qty::float, t.stock_qty_all::float from mart.product_stats t join core.products p on p.id = t.product_id where p.comax_item_id = 91001`)).toBe(
+      "0|4",
+    );
+
+    // מה שהצינור לא כותב: סימון "ספק כללי" ועלות אחרונה בקישור.
+    psql(`update core.suppliers set is_placeholder = true where comax_code = 9601;
+          update core.product_suppliers ps set last_cost = 12.5, supplier_item_code = 'abc'
+          from core.products p where p.id = ps.product_id and p.comax_item_id = 91002;`);
+
+    // ריצה שנייה: שם ספק השתנה, הספק הראשי של פריט עבר, והמלאי נכתב מחדש עם שורה אחת פחות.
+    const second = await run(
+      file(supplierRow(96010, 9601, "ספק לבדיקה א (שם חדש)"), supplierRow(96020, 9602, "ספק לבדיקה ב")),
+      file(prtSpkRow(91001, 96010, false), prtSpkRow(91001, 96020, true), prtSpkRow(91002, 96020, true)),
+      file(stockRow(91001, 9303, ym, "3.0")),
+    );
+    expect(second.error).toBeNull();
+    expect(second.status).toBe("success");
+    expect(psql(`select count(*), bool_or(s.is_placeholder), max(s.name) filter (where s.comax_code = 9601) ${testSuppliers}`)).toBe("2|t|ספק לבדיקה א (שם חדש)");
+    expect(psql(`select string_agg(p.comax_item_id || '>' || s.comax_code || ':' || ps.is_primary, ',' order by p.comax_item_id, s.comax_code) ${testLinks}`)).toBe(
+      "91001>9601:false,91001>9602:true,91002>9602:true",
+    );
+    expect(psql(`select max(ps.last_cost)::float, max(ps.supplier_item_code) ${testLinks} and p.comax_item_id = 91002`)).toBe("12.5|abc");
+    expect(psql(`select count(*), sum(sd.qty)::float, bool_and(sd.ingest_run_id = ${second.runId}) ${testStock}`)).toBe("1|3|t");
+    expect(psql(`select count(*) from raw.files f where f.kind = 'prt_itrot_store' and f.business_date = date '${month}'`)).toBe("1");
   });
 
   it("כל פעולה של IngestDb מול הפונקציה שלה: שמות פרמטרים, צורת jsonb וערכים חוזרים", async () => {
@@ -308,6 +388,57 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
       ).toEqual({ written: 2, removed: 0 });
       expect(await db.replaceSaleLinesDay(day, [{ ...line, comax_line_id: 2, ...blank }], runId)).toEqual({ written: 1, removed: 1 });
       expect(psql(`select count(*), min(comax_line_id) from core.sale_lines where sale_date = date '${day}'`)).toBe("1|2");
+
+      // ספקים וקישור פריט-ספק
+      psql(`delete from core.product_suppliers ps using core.suppliers s where s.id = ps.supplier_id and s.comax_code in (9831, 9832);
+            delete from core.suppliers where comax_code in (9831, 9832);`);
+      const supplierRows = [
+        { comax_code: 9831, comax_supplier_id: 98310, name: "ספק" },
+        { comax_code: 9832, comax_supplier_id: 98320, name: "ספק נוסף" },
+      ];
+      expect(await db.upsertSuppliers(supplierRows)).toBe(2);
+      expect(await db.upsertSuppliers(supplierRows)).toBe(0); // שורה שלא השתנתה לא נכתבת שוב
+      expect(await db.upsertSuppliers([{ comax_code: 9831, comax_supplier_id: 98310, name: "ספק בשם אחר" }])).toBe(1);
+      await expect(db.upsertSuppliers([{ comax_code: 9833, comax_supplier_id: 98330, name: "  " }])).rejects.toThrow(/every row needs/);
+      const suppliers = await db.loadSuppliers();
+      const s1 = suppliers.find((s) => s.comaxCode === 9831);
+      const s2 = suppliers.find((s) => s.comaxCode === 9832);
+      expect(s1).toEqual({ id: expect.any(Number), comaxCode: 9831, comaxSupplierId: 98310 });
+      const [sid1, sid2] = [s1?.id ?? 0, s2?.id ?? 0];
+      expect(
+        await db.upsertProductSuppliers([
+          { product_id: p1, supplier_id: sid1, is_primary: true },
+          { product_id: p1, supplier_id: sid2, is_primary: false },
+        ]),
+      ).toBe(2);
+      // אצווה שיש בה רק הספק הלא-ראשי אינה מבטלת את הספק הראשי שנקבע באצווה אחרת
+      expect(await db.upsertProductSuppliers([{ product_id: p1, supplier_id: sid2, is_primary: false }])).toBe(0);
+      expect(psql(`select count(*) filter (where is_primary) from core.product_suppliers where product_id = ${p1}`)).toBe("1");
+      // הספק הראשי עובר: הקודם יורד והחדש עולה, באותה קריאה
+      expect(await db.upsertProductSuppliers([{ product_id: p1, supplier_id: sid2, is_primary: true }])).toBe(2);
+      expect(psql(`select string_agg(supplier_id || ':' || is_primary, ',' order by supplier_id) from core.product_suppliers where product_id = ${p1}`)).toBe(
+        `${sid1}:false,${sid2}:true`,
+      );
+
+      // תמונת מלאי: החלפת יום שלם
+      const stockRowOf = (productId: number, qty: number) => ({
+        stock_date: day,
+        store_id: storeId,
+        product_id: productId,
+        qty,
+        unit_cost: null,
+        stock_value: null,
+      });
+      expect(await db.replaceStockDay(day, [stockRowOf(p1, 4), stockRowOf(p3, -1.5)], runId)).toEqual({ written: 2, removed: 0 });
+      expect(await db.replaceStockDay(day, [{ ...stockRowOf(p1, 3), unit_cost: 12.3456, stock_value: 37.04 }], runId)).toEqual({ written: 1, removed: 1 });
+      expect(psql(`select count(*), sum(qty)::float, max(unit_cost)::float, max(stock_value)::float from core.stock_daily where stock_date = date '${day}'`)).toBe(
+        "1|3|12.3456|37.04",
+      );
+      await expect(db.replaceStockDay(day, [], runId)).rejects.toThrow(/no rows/);
+      await expect(db.replaceStockDay(day, [stockRowOf(p1, 0)], runId)).rejects.toThrow(/non-zero qty/);
+      await expect(db.replaceStockDay(day, [{ ...stockRowOf(p1, 1), stock_date: addDays(day, 1) }], runId)).rejects.toThrow(/every row must have stock_date/);
+      await expect(db.replaceStockDay(addDays(TODAY, 5), [{ ...stockRowOf(p1, 1), stock_date: addDays(TODAY, 5) }], runId)).rejects.toThrow(/invalid date/);
+      expect(psql(`select count(*) from core.stock_daily where stock_date = date '${day}'`)).toBe("1");
 
       const martSteps = await db.refreshMart(day);
       expect(Array.isArray(martSteps) && (martSteps as { step: string }[])[0]?.step).toBe("sales");

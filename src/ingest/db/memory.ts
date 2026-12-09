@@ -5,8 +5,15 @@
  * `failOn` מאפשר להכשיל פעולה לפי שמה, כדי לבדוק כישלון בכל שלב.
  */
 import { fileKindDef, type FileKind } from "../file-kinds";
-import type { ExistingEmployee, ExistingStore, ProductCostRow } from "../resolve";
-import type { ParseIssue, RawLine, SaleLineCoreRow, SalesDailyCoreRow } from "../types";
+import type { ExistingEmployee, ExistingStore, ExistingSupplier, ProductCostRow, SupplierUpsert } from "../resolve";
+import type {
+  ParseIssue,
+  ProductSupplierCoreRow,
+  RawLine,
+  SaleLineCoreRow,
+  SalesDailyCoreRow,
+  StockDailyCoreRow,
+} from "../types";
 import type { FileOutcome, IngestDb, LandedFile, RunOutcome, RunTrigger } from "./port";
 
 export type MemoryRun = {
@@ -44,6 +51,8 @@ export type MemoryProduct = {
   isPseudo: boolean;
 };
 export type MemoryEmployee = ExistingEmployee & { fullName: string };
+/** isPlaceholder מדמה עמודה שהצינור לא כותב: הבדיקות מוודאות שהיא לא נדרסת. */
+export type MemorySupplier = ExistingSupplier & { name: string; isPlaceholder: boolean };
 
 /** אותן בדיקות כמו ingest.replace_sales_day במסד: יום ריק או שורה מיום אחר נדחים. */
 function assertDayRows(date: string, rows: readonly { sale_date: string }[]): void {
@@ -57,6 +66,9 @@ export class MemoryDb implements IngestDb {
   stores: MemoryStore[] = [];
   products: MemoryProduct[] = [];
   employees: MemoryEmployee[] = [];
+  suppliers: MemorySupplier[] = [];
+  productSuppliers = new Map<string, ProductSupplierCoreRow>();
+  stockDaily = new Map<string, StockDailyCoreRow & { runId: number }>();
   departments = new Map<number, string>();
   productGroups = new Map<number, { displayCode: string | null; name: string }>();
   productCosts: ProductCostRow[] = [];
@@ -87,6 +99,12 @@ export class MemoryDb implements IngestDb {
   }
   salesOn(date: string): (SalesDailyCoreRow & { runId: number })[] {
     return [...this.salesDaily.values()].filter((r) => r.sale_date === date);
+  }
+  stockOn(date: string): (StockDailyCoreRow & { runId: number })[] {
+    return [...this.stockDaily.values()].filter((r) => r.stock_date === date);
+  }
+  stockDates(): string[] {
+    return [...new Set([...this.stockDaily.values()].map((r) => r.stock_date))].sort();
   }
   saleLinesOn(date: string): (SaleLineCoreRow & { runId: number })[] {
     return [...this.saleLines.values()].filter((r) => r.sale_date === date);
@@ -191,6 +209,9 @@ export class MemoryDb implements IngestDb {
   }
   async loadEmployees(): Promise<ExistingEmployee[]> {
     return this.employees.map((e) => ({ id: e.id, comaxAgentId: e.comaxAgentId, comaxAgentCode: e.comaxAgentCode }));
+  }
+  async loadSuppliers(): Promise<ExistingSupplier[]> {
+    return this.suppliers.map((s) => ({ id: s.id, comaxCode: s.comaxCode, comaxSupplierId: s.comaxSupplierId }));
   }
   async loadProductIds(): Promise<Map<number, number>> {
     return new Map(this.products.map((p) => [p.comaxItemId, p.id]));
@@ -319,6 +340,65 @@ export class MemoryDb implements IngestDb {
     return links.length + inserts.length;
   }
 
+  async upsertSuppliers(rows: readonly SupplierUpsert[]): Promise<number> {
+    this.guard("upsertSuppliers");
+    let written = 0;
+    for (const r of rows) {
+      const clash = this.suppliers.find((s) => s.comaxSupplierId === r.comax_supplier_id && s.comaxCode !== r.comax_code);
+      if (clash) throw new Error("unique: comax_supplier_id");
+      const existing = this.suppliers.find((s) => s.comaxCode === r.comax_code);
+      if (!existing) {
+        this.suppliers.push({
+          id: this.id(),
+          comaxCode: r.comax_code,
+          comaxSupplierId: r.comax_supplier_id,
+          name: r.name,
+          isPlaceholder: false,
+        });
+        written += 1;
+      } else if (existing.comaxSupplierId !== r.comax_supplier_id || existing.name !== r.name) {
+        existing.comaxSupplierId = r.comax_supplier_id;
+        existing.name = r.name;
+        written += 1;
+      }
+    }
+    return written;
+  }
+  async upsertProductSuppliers(rows: readonly ProductSupplierCoreRow[]): Promise<number> {
+    this.guard("upsertProductSuppliers");
+    let written = 0;
+    // כמו במסד: ספק ראשי קודם יורד כשהרשימה מסמנת לאותו מוצר ספק ראשי אחר.
+    for (const r of rows) {
+      if (!r.is_primary) continue;
+      for (const link of this.productSuppliers.values()) {
+        if (link.product_id === r.product_id && link.supplier_id !== r.supplier_id && link.is_primary) {
+          link.is_primary = false;
+          written += 1;
+        }
+      }
+    }
+    for (const r of rows) {
+      if (!this.products.some((p) => p.id === r.product_id)) throw new Error("fk: product");
+      if (!this.suppliers.some((s) => s.id === r.supplier_id)) throw new Error("fk: supplier");
+      const key = `${r.product_id}|${r.supplier_id}`;
+      const existing = this.productSuppliers.get(key);
+      if (!existing) {
+        this.productSuppliers.set(key, { ...r });
+        written += 1;
+      } else if (existing.is_primary !== r.is_primary) {
+        existing.is_primary = r.is_primary;
+        written += 1;
+      }
+    }
+    const primaries = new Set<number>();
+    for (const link of this.productSuppliers.values()) {
+      if (!link.is_primary) continue;
+      if (primaries.has(link.product_id)) throw new Error("unique: one primary supplier per product");
+      primaries.add(link.product_id);
+    }
+    return written;
+  }
+
   // ── core: עובדות ──
   async replaceSalesDay(
     date: string,
@@ -353,6 +433,27 @@ export class MemoryDb implements IngestDb {
     }
     // מפתח שכבר רשום תחת יום אחר עובר ליום הזה, כמו במסד.
     for (const [key, r] of fresh) this.saleLines.set(key, r);
+    return { written: rows.length, removed };
+  }
+
+  async replaceStockDay(
+    date: string,
+    rows: readonly StockDailyCoreRow[],
+    runId: number,
+  ): Promise<{ written: number; removed: number }> {
+    this.guard("replaceStockDay", date);
+    if (rows.length === 0) throw new Error(`no rows for ${date}; an existing day is not replaced by an empty one`);
+    if (rows.some((r) => r.stock_date !== date)) throw new Error(`every row must have stock_date ${date}`);
+    if (rows.some((r) => r.qty === 0)) throw new Error("zero quantity rows are not stored");
+    const fresh = new Map(rows.map((r) => [`${r.stock_date}|${r.store_id}|${r.product_id}`, { ...r, runId }]));
+    if (fresh.size !== rows.length) throw new Error("unique: stock_daily");
+    let removed = 0;
+    for (const [key, r] of this.stockDaily) {
+      if (r.stock_date !== date) continue;
+      this.stockDaily.delete(key);
+      if (!fresh.has(key)) removed += 1;
+    }
+    for (const [key, r] of fresh) this.stockDaily.set(key, r);
     return { written: rows.length, removed };
   }
 

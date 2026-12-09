@@ -36,6 +36,7 @@ export function assertPlainFileName(name: string): void {
 /** FTP בזיכרון, לבדיקות. */
 export class MemoryFtp implements FtpClient {
   private readonly files = new Map<string, Uint8Array>();
+  private readonly modified = new Map<string, Date>();
   readonly downloads: string[] = [];
   closed = false;
   /** שמות קבצים שההורדה שלהם תיכשל בתקלת תקשורת. */
@@ -46,17 +47,25 @@ export class MemoryFtp implements FtpClient {
     for (const [name, content] of Object.entries(files)) this.put(name, content);
   }
 
-  put(name: string, content: string | Uint8Array): void {
+  /** modifiedAt: מתי הקובץ "נכתב בשרת". בלי ערך, הרשימה מדווחת null כמו שרת שאינו מדווח. */
+  put(name: string, content: string | Uint8Array, modifiedAt?: Date): void {
     this.files.set(name, typeof content === "string" ? new TextEncoder().encode(content) : content);
+    if (modifiedAt) this.modified.set(name, modifiedAt);
+    else this.modified.delete(name);
   }
 
   remove(name: string): void {
     this.files.delete(name);
+    this.modified.delete(name);
   }
 
   async list(): Promise<FtpFileInfo[]> {
     if (this.failList) throw new Error("connection lost");
-    return [...this.files.entries()].map(([name, bytes]) => ({ name, size: bytes.length, modifiedAt: null }));
+    return [...this.files.entries()].map(([name, bytes]) => ({
+      name,
+      size: bytes.length,
+      modifiedAt: this.modified.get(name) ?? null,
+    }));
   }
 
   async download(name: string): Promise<Uint8Array> {

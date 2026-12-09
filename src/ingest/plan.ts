@@ -7,18 +7,28 @@
  *     היא אוספת כל קובץ מתוארך שנמצא בשרת ועוד לא נחת, בלי קשר לגילו.
  *   - קומקס משכתב קובצי יום בדיעבד. לכן הימים האחרונים (היום ועוד lookbackDays
  *     אחורה) נבדקים שוב בכל ריצה, גם אם כבר נחתו.
+ *   - קובץ היתרות (SNAPSHOT_KINDS) נושא בשמו את ה-1 בחודש, וקומקס כותב אותו מחדש
+ *     במהלך החודש. לכן הקובץ של החודש הנוכחי ושל החודש הקודם נבדק שוב בכל ריצה
+ *     רגילה, גם כשהתאריך שבשמו כבר מחוץ לימים האחרונים.
  *   - בהשלמת טווח מפורש נמשכים כל הקבצים שבטווח, ורק הם.
  *   - יום שעבר ואין לו קובצי מכירות, לא בשרת ולא ב-raw, מדווח כחסר. היום עצמו לא
  *     נחשב חסר: ייתכן שקומקס עוד לא ייצא אותו.
  */
 import { addDays, eachDate } from "./dates";
 import type { LandedFile } from "./db/port";
-import { FILE_KINDS, identifyFile, REQUIRED_DAILY_KINDS, type FileKind } from "./file-kinds";
+import { FILE_KINDS, identifyFile, REQUIRED_DAILY_KINDS, SNAPSHOT_KINDS, type FileKind } from "./file-kinds";
 import type { FtpFileInfo } from "./ftp/client";
 
 export type DateRange = { from: string; to: string };
 
-export type PlannedFile = { kind: FileKind; name: string; size: number; date: string | null };
+export type PlannedFile = {
+  kind: FileKind;
+  name: string;
+  size: number;
+  date: string | null;
+  /** מתי הקובץ נכתב בשרת, אם השרת מדווח. קובע לאיזה יום שייכת תמונת מלאי. */
+  modifiedAt: Date | null;
+};
 
 export type WorkPlan = {
   /** הטווח שהריצה אחראית לו (נרשם ב-ingest_runs). */
@@ -35,6 +45,14 @@ export type WorkPlan = {
 };
 
 export type PlanOptions = { today: string; range?: DateRange; lookbackDays: number };
+
+/** ה-1 בחודש שלפני החודש של התאריך הנתון. */
+export function firstOfPreviousMonth(date: string): string {
+  const year = Number(date.slice(0, 4));
+  const month = Number(date.slice(5, 7));
+  const prev = month === 1 ? { y: year - 1, m: 12 } : { y: year, m: month - 1 };
+  return `${String(prev.y).padStart(4, "0")}-${String(prev.m).padStart(2, "0")}-01`;
+}
 
 export function landedKey(kind: FileKind, date: string): string {
   return `${kind}|${date}`;
@@ -66,6 +84,7 @@ export function planWork(
 ): WorkPlan {
   const window = checkWindow(options);
   const landedKeys = new Set(landed.map((f) => landedKey(f.kind, f.businessDate)));
+  const snapshotsFrom = firstOfPreviousMonth(options.today);
 
   const masters: PlannedFile[] = [];
   const byDate = new Map<string, PlannedFile[]>();
@@ -89,17 +108,26 @@ export function planWork(
       continue;
     }
     if (id.date === null) {
-      masters.push({ kind: id.kind, name: file.name, size: file.size, date: null });
+      masters.push({ kind: id.kind, name: file.name, size: file.size, date: null, modifiedAt: file.modifiedAt });
       continue;
     }
     if (id.date > options.today) continue; // תאריך עתידי: לא אמור לקרות, לא נוגעים
     onServer.add(landedKey(id.kind, id.date));
 
     const inWindow = id.date >= window.from && id.date <= window.to;
-    const wanted = options.range ? inWindow : inWindow || !landedKeys.has(landedKey(id.kind, id.date));
+    const liveSnapshot = SNAPSHOT_KINDS.includes(id.kind) && id.date >= snapshotsFrom;
+    const wanted = options.range
+      ? inWindow
+      : inWindow || liveSnapshot || !landedKeys.has(landedKey(id.kind, id.date));
     if (!wanted) continue;
 
-    const planned: PlannedFile = { kind: id.kind, name: file.name, size: file.size, date: id.date };
+    const planned: PlannedFile = {
+      kind: id.kind,
+      name: file.name,
+      size: file.size,
+      date: id.date,
+      modifiedAt: file.modifiedAt,
+    };
     const list = byDate.get(id.date);
     if (list) list.push(planned);
     else byDate.set(id.date, [planned]);

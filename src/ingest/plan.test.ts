@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fromComaxFileDate, israelDate, toComaxFileDate } from "./dates";
 import type { LandedFile } from "./db/port";
 import { FILE_KINDS, identifyFile } from "./file-kinds";
-import { earliestRelevantDate, planWork } from "./plan";
+import { earliestRelevantDate, firstOfPreviousMonth, planWork } from "./plan";
 import { parseIngestRequest } from "./request";
 
 const f = (name: string, size = 10) => ({ name, size, modifiedAt: null });
@@ -144,6 +144,53 @@ describe("planWork", () => {
     );
     expect(plan.days.map((d) => d.date)).toEqual(["2026-11-02"]);
     expect(plan.missing.filter((m) => m.kind === "daily_sales")).toEqual([{ kind: "daily_sales", date: "2026-11-03" }]);
+  });
+});
+
+describe("planWork: קובץ היתרות", () => {
+  const NOV = "Prt_ItrotStore_01.11.26.txt";
+  const OCT = "Prt_ItrotStore_01.10.26.txt";
+  const SEP = "ItrotStore_Prt_01.09.26.txt";
+  const written = new Date("2026-11-08T20:00:00Z");
+
+  it("ה-1 בחודש הקודם, גם בינואר", () => {
+    expect(firstOfPreviousMonth("2026-11-08")).toBe("2026-10-01");
+    expect(firstOfPreviousMonth("2027-01-01")).toBe("2026-12-01");
+    expect(firstOfPreviousMonth("2026-03-31")).toBe("2026-02-01");
+  });
+
+  it("הקובץ של החודש הנוכחי ושל הקודם נבדק שוב בכל ריצה, גם כשכבר נחת והתאריך שבשמו ישן", () => {
+    const plan = planWork(
+      [{ name: NOV, size: 10, modifiedAt: written }, f(OCT), f(SEP), f("DailyInventory_01.11.26.txt")],
+      [
+        landed("prt_itrot_store", "2026-11-01"),
+        landed("prt_itrot_store", "2026-10-01"),
+        landed("prt_itrot_store", "2026-09-01"),
+        landed("daily_inventory", "2026-11-01"),
+      ],
+      { today: TODAY, lookbackDays: 3 },
+    );
+    expect(plan.days.map((d) => [d.date, d.files.map((x) => x.kind)])).toEqual([
+      ["2026-10-01", ["prt_itrot_store"]],
+      ["2026-11-01", ["prt_itrot_store"]],
+    ]);
+    // מועד הכתיבה בשרת עובר לתכנון: לפיו נקבע היום של תמונת המלאי.
+    expect(plan.days[1]?.files[0]).toEqual({ kind: "prt_itrot_store", name: NOV, size: 10, date: "2026-11-01", modifiedAt: written });
+    expect(plan.days[0]?.files[0]?.modifiedAt).toBeNull();
+  });
+
+  it("קובץ ישן יותר נאסף רק אם עוד לא נחת, כמו כל קובץ מתוארך", () => {
+    const plan = planWork([f(SEP)], [], { today: TODAY, lookbackDays: 3 });
+    expect(plan.days.map((d) => d.date)).toEqual(["2026-09-01"]);
+    expect(earliestRelevantDate([f(SEP)], { today: TODAY, lookbackDays: 3 })).toBe("2026-09-01");
+  });
+
+  it("בהשלמת טווח הקובץ נלקח רק כשה-1 בחודש בתוך הטווח", () => {
+    const files = [f(NOV), f("DailySales_05.11.26.txt")];
+    const outside = planWork(files, [], { today: TODAY, lookbackDays: 3, range: { from: "2026-11-05", to: "2026-11-05" } });
+    expect(outside.days.flatMap((d) => d.files.map((x) => x.kind))).toEqual(["daily_sales"]);
+    const inside = planWork(files, [], { today: TODAY, lookbackDays: 3, range: { from: "2026-11-01", to: "2026-11-05" } });
+    expect(inside.days.map((d) => d.date)).toEqual(["2026-11-01", "2026-11-05"]);
   });
 });
 

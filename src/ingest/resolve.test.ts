@@ -5,13 +5,25 @@ import {
   planEmployeeUpserts,
   planProductUpserts,
   planStoreUpserts,
+  planSupplierUpserts,
   resolveDailySales,
+  resolveProductSuppliers,
   resolveSaleLines,
+  resolveStockSnapshot,
+  snapshotDate,
   unitCostsOn,
   unknownItemIds,
   type ProductCostRow,
 } from "./resolve";
-import type { DailySaleRow, KupaHeaderRow, KupaLineRow, UnitCost } from "./types";
+import type {
+  DailySaleRow,
+  KupaHeaderRow,
+  KupaLineRow,
+  ProductSupplierRow,
+  StockBalanceRow,
+  SupplierRow,
+  UnitCost,
+} from "./types";
 
 const DATE = "2026-11-08";
 // מספר פנימי מ-Store.txt → מזהה במסד. המספר 4 קיים רק ב-Snif.txt, ולכן אינו כאן.
@@ -257,6 +269,202 @@ describe("planProductUpserts", () => {
     ]);
     expect(plan.issues).toHaveLength(2);
     expect(plan.issues[0]?.reason).toContain("2 פריטים");
+  });
+});
+
+describe("snapshotDate: לאיזה יום שייכת תמונת המלאי", () => {
+  const FILE = "2026-11-01";
+
+  it("היום שבו הקובץ נכתב בשרת, לפי שעון ישראל", () => {
+    // 20:00 UTC = 22:00 בישראל בחורף: אותו יום
+    expect(snapshotDate(FILE, new Date("2026-11-08T20:00:00Z"), DATE)).toEqual({ ok: true, date: "2026-11-08" });
+    // 22:30 UTC כבר אחרי חצות בישראל
+    expect(snapshotDate(FILE, new Date("2026-11-07T22:30:00Z"), DATE)).toEqual({ ok: true, date: "2026-11-08" });
+    // הקובץ נכתב אתמול והריצה היום: התמונה של אתמול, לא של היום
+    expect(snapshotDate(FILE, new Date("2026-11-06T20:00:00Z"), DATE)).toEqual({ ok: true, date: "2026-11-06" });
+  });
+
+  it("בלי מועד כתיבה לא מנחשים יום", () => {
+    expect(snapshotDate(FILE, null, DATE)).toEqual({ ok: false, reason: expect.stringContaining("לא דיווח") });
+    expect(snapshotDate(FILE, new Date(Number.NaN), DATE).ok).toBe(false);
+  });
+
+  it("קובץ של חודש שעבר שנכתב אחרי שהחודש נגמר, או לפני שהתחיל, אינו מתוארך", () => {
+    expect(snapshotDate("2026-10-01", new Date("2026-11-08T20:00:00Z"), DATE)).toEqual({
+      ok: false,
+      reason: expect.stringContaining("2026-10"),
+    });
+    expect(snapshotDate(FILE, new Date("2026-10-31T20:00:00Z"), DATE).ok).toBe(false);
+    // היום האחרון של החודש עדיין בתוכו
+    expect(snapshotDate("2026-10-01", new Date("2026-10-31T20:00:00Z"), DATE)).toEqual({ ok: true, date: "2026-10-31" });
+  });
+
+  it("מועד כתיבה עתידי נדחה", () => {
+    expect(snapshotDate(FILE, new Date("2026-11-20T10:00:00Z"), DATE).ok).toBe(false);
+    expect(snapshotDate(FILE, new Date("2026-11-09T10:00:00Z"), DATE).ok).toBe(true); // עד יום אחד קדימה
+  });
+});
+
+describe("resolveStockSnapshot", () => {
+  const bal = (lineNo: number, item: number, store: number, qty: number, month = 11, year = 2026): StockBalanceRow => ({
+    lineNo,
+    comaxItemId: item,
+    comaxStoreId: store,
+    year,
+    month,
+    qty,
+  });
+  const ctx = { stockDate: "2026-11-08", fileDate: "2026-11-01", storeIds, productIds };
+
+  it("מתרגם מחסן ופריט, שומר סימן, ומשאיר עלות ושווי ריקים", () => {
+    const { rows, issues, zeroRows } = resolveStockSnapshot([bal(1, 1001, 3, 4), bal(2, 1002, 12, -2), bal(3, 1001, 12, 1.5)], ctx);
+    expect(issues).toEqual([]);
+    expect(zeroRows).toBe(0);
+    expect(rows).toEqual([
+      { stock_date: "2026-11-08", store_id: 10, product_id: 100, qty: 4, unit_cost: null, stock_value: null },
+      { stock_date: "2026-11-08", store_id: 11, product_id: 101, qty: -2, unit_cost: null, stock_value: null },
+      { stock_date: "2026-11-08", store_id: 11, product_id: 100, qty: 1.5, unit_cost: null, stock_value: null },
+    ]);
+  });
+
+  it("יתרה אפס אינה נכתבת ואינה שגיאה, גם כשהמחסן שלה אינו מוכר", () => {
+    const { rows, issues, zeroRows } = resolveStockSnapshot([bal(1, 1001, 3, 0), bal(2, 1002, 99, 0), bal(3, 1002, 3, 1)], ctx);
+    expect(rows).toHaveLength(1);
+    expect(issues).toEqual([]);
+    expect(zeroRows).toBe(2);
+  });
+
+  it("מחסן לא מוכר, פריט לא מוכר וחודש שאינו החודש של הקובץ נדחים; המחסן לעולם לא מוחלף באחר", () => {
+    const { rows, issues } = resolveStockSnapshot(
+      [bal(1, 1001, 4, 5), bal(2, 9999, 3, 5), bal(3, 1001, 3, 5, 10), bal(4, 1001, 3, 5, 11, 2025), bal(5, 1002, 3, 2)],
+      ctx,
+    );
+    expect(rows.map((r) => [r.store_id, r.product_id, r.qty])).toEqual([[10, 101, 2]]);
+    expect(issues.map((i) => [i.lineNo, i.severity])).toEqual([
+      [1, "rejected"],
+      [2, "rejected"],
+      [3, "rejected"],
+      [4, "rejected"],
+    ]);
+    expect(issues[0]?.reason).toContain("מחסן לא מוכר");
+    expect(issues[2]?.reason).toContain("10/2026");
+  });
+
+  it("שני מזהי קומקס שמתורגמים לאותו מחסן ומוצר: השורה השנייה נדחית ולא מסוכמת", () => {
+    const merged = new Map([...productIds, [1009, 100]]);
+    const { rows, issues } = resolveStockSnapshot([bal(1, 1001, 3, 4), bal(2, 1009, 3, 6)], { ...ctx, productIds: merged });
+    expect(rows.map((r) => r.qty)).toEqual([4]);
+    expect(issues).toEqual([{ lineNo: 2, severity: "rejected", reason: expect.stringContaining("פעמיים") }]);
+  });
+
+  it("קובץ בלי אף שורה מחזיר רשימה ריקה", () => {
+    expect(resolveStockSnapshot([], ctx)).toEqual({ rows: [], issues: [], zeroRows: 0 });
+  });
+});
+
+describe("planSupplierUpserts", () => {
+  const sup = (lineNo: number, internalId: number, code: number, name: string): SupplierRow => ({
+    lineNo,
+    comaxSupplierId: internalId,
+    comaxCode: code,
+    name,
+  });
+
+  it("ספק חדש נכתב עם שלוש העמודות שמגיעות מהקובץ בלבד", () => {
+    const plan = planSupplierUpserts([sup(1, 151, 10031, "ספק א"), sup(2, 204, 10058, "ספק ב")], []);
+    expect(plan.issues).toEqual([]);
+    expect(plan.upserts).toEqual([
+      { comax_code: 10031, comax_supplier_id: 151, name: "ספק א" },
+      { comax_code: 10058, comax_supplier_id: 204, name: "ספק ב" },
+    ]);
+  });
+
+  it("ספק קיים לפי המספר המוצג: מזהה פנימי חסר מושלם, ושם מתעדכן", () => {
+    const plan = planSupplierUpserts(
+      [sup(1, 151, 10031, "ספק א בשם חדש"), sup(2, 204, 10058, "ספק ב")],
+      [
+        { id: 1, comaxCode: 10031, comaxSupplierId: 151 },
+        { id: 2, comaxCode: 10058, comaxSupplierId: null },
+      ],
+    );
+    expect(plan.issues).toEqual([]);
+    expect(plan.upserts.map((u) => [u.comax_code, u.comax_supplier_id])).toEqual([
+      [10031, 151],
+      [10058, 204],
+    ]);
+  });
+
+  it("מיפוי שסותר את הרשום נדחה ולא משתנה", () => {
+    const existing = [
+      { id: 1, comaxCode: 10031, comaxSupplierId: 151 },
+      { id: 2, comaxCode: null, comaxSupplierId: 300 },
+    ];
+    const plan = planSupplierUpserts(
+      [sup(1, 999, 10031, "מזהה אחר לאותו מספר"), sup(2, 151, 10077, "אותו מזהה למספר אחר"), sup(3, 300, 10090, "מזהה של ספק בלי מספר")],
+      existing,
+    );
+    expect(plan.upserts).toEqual([]);
+    expect(plan.issues.map((i) => [i.lineNo, i.severity])).toEqual([
+      [1, "rejected"],
+      [2, "rejected"],
+      [3, "rejected"],
+    ]);
+    expect(plan.issues[0]?.reason).toContain("המיפוי לא שונה");
+  });
+
+  it("שני ספקים באותו קובץ עם אותו מזהה פנימי: השני נדחה", () => {
+    const plan = planSupplierUpserts([sup(1, 151, 10031, "ספק א"), sup(2, 151, 10032, "ספק ב")], []);
+    expect(plan.upserts).toHaveLength(1);
+    expect(plan.issues).toEqual([{ lineNo: 2, severity: "rejected", reason: expect.stringContaining("151") }]);
+  });
+});
+
+describe("resolveProductSuppliers", () => {
+  const link = (lineNo: number, item: number, supplier: number, isPrimary: boolean): ProductSupplierRow => ({
+    lineNo,
+    comaxItemId: item,
+    comaxSupplierId: supplier,
+    isPrimary,
+  });
+  // מזהה פנימי של ספק → מזהה במסד. המספר המוצג של הספק אינו מפתח כאן.
+  const supplierIds = new Map([
+    [151, 70],
+    [204, 71],
+  ]);
+  const ctx = { productIds, supplierIds };
+
+  it("מתרגם פריט וספק לפי המזהים הפנימיים", () => {
+    const { rows, issues } = resolveProductSuppliers([link(1, 1001, 151, true), link(2, 1001, 204, false), link(3, 1002, 204, true)], ctx);
+    expect(issues).toEqual([]);
+    expect(rows).toEqual([
+      { product_id: 100, supplier_id: 70, is_primary: true },
+      { product_id: 100, supplier_id: 71, is_primary: false },
+      { product_id: 101, supplier_id: 71, is_primary: true },
+    ]);
+  });
+
+  it("פריט או ספק שאינם רשומים: השורה נדחית", () => {
+    const { rows, issues } = resolveProductSuppliers([link(1, 9999, 151, true), link(2, 1001, 10031, true), link(3, 1002, 204, false)], ctx);
+    expect(rows).toEqual([{ product_id: 101, supplier_id: 71, is_primary: false }]);
+    expect(issues.map((i) => [i.lineNo, i.severity])).toEqual([
+      [1, "rejected"],
+      [2, "rejected"],
+    ]);
+  });
+
+  it("צירוף שחוזר פעמיים נכתב פעם אחת, וסימון ראשי באחת מהן נשמר", () => {
+    const { rows, issues } = resolveProductSuppliers([link(1, 1001, 151, false), link(2, 1001, 151, true)], ctx);
+    expect(rows).toEqual([{ product_id: 100, supplier_id: 70, is_primary: true }]);
+    expect(issues).toEqual([]);
+  });
+
+  it("שני ספקים ראשיים לאותו פריט: הראשון נשאר, והשני נכתב כספק רגיל עם אזהרה", () => {
+    const { rows, issues } = resolveProductSuppliers([link(1, 1001, 151, true), link(2, 1001, 204, true)], ctx);
+    expect(rows).toEqual([
+      { product_id: 100, supplier_id: 70, is_primary: true },
+      { product_id: 100, supplier_id: 71, is_primary: false },
+    ]);
+    expect(issues).toEqual([{ lineNo: 2, severity: "warning", reason: expect.stringContaining("שני ספקים ראשיים") }]);
   });
 });
 

@@ -62,3 +62,29 @@ export const STORE = file([3, 1, "סניף א"], [12, 5, "סניף ב"], [16, 10
 export const SOCHEN = file([501, "45", "עובד 1"], [502, "26", "עובד 2"]);
 /** Snif.txt: מספור אחר לגמרי. המספר 3 כאן הוא סניף אחר מהמחסן 3 שב-Store.txt. */
 export const SNIF = file([3, "", "סניף ב"], [4, "", "סניף ג"]);
+
+/** שורת Suppliers.txt ב-13 עמודות: מזהה פנימי, מספר ספק מוצג, שם. השאר כמו בקובץ: קבוע, ריק, אפס, תאריך. */
+export function supplierRow(internalId: number | string, code: number | string, name: string) {
+  return [internalId, code, name, "2", "", ".0000", "2025-01-07", "", "0", "", "", "", ""];
+}
+
+/** שורת Prt_Spk.txt ב-3 עמודות. ספק ראשי מסומן "כן"; אחרת רווח בודד, כמו בקובץ. */
+export function prtSpkRow(item: number | string, supplierInternalId: number | string, primary: boolean) {
+  return [item, supplierInternalId, primary ? "כן" : " "];
+}
+
+/** שורת Prt_ItrotStore ב-9 עמודות: פריט, מחסן, שנה, חודש, יתרה, יתרה כספית, תנועות נטו, ושני קבועים. */
+export function stockRow(
+  item: number | string,
+  store: number | string,
+  yearMonth: string,
+  qty: string,
+  money = ".0000",
+  moved = "0.0",
+) {
+  return [item, store, yearMonth.slice(0, 4), String(Number(yearMonth.slice(5, 7))), qty, money, moved, "0", "2"];
+}
+
+/** מזהה פנימי שונה בכוונה מהמספר המוצג. */
+export const SUPPLIERS = file(supplierRow(151, 10031, "ספק לדוגמה א"), supplierRow(204, 10058, "ספק לדוגמה ב"));
+export const PRT_SPK = file(prtSpkRow(1001, 151, true), prtSpkRow(1001, 204, false), prtSpkRow(1002, 204, true));

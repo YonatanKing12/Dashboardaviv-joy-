@@ -9,11 +9,22 @@ import type {
   EmployeeLink,
   ExistingEmployee,
   ExistingStore,
+  ExistingSupplier,
   ProductCostRow,
   ProductUpsert,
   StoreUpsert,
+  SupplierUpsert,
 } from "../resolve";
-import type { DepartmentRow, ParseIssue, ProductGroupRow, RawLine, SaleLineCoreRow, SalesDailyCoreRow } from "../types";
+import type {
+  DepartmentRow,
+  ParseIssue,
+  ProductGroupRow,
+  ProductSupplierCoreRow,
+  RawLine,
+  SaleLineCoreRow,
+  SalesDailyCoreRow,
+  StockDailyCoreRow,
+} from "../types";
 
 export type RunTrigger = "cron" | "manual" | "backfill";
 export type RunStatus = "success" | "partial" | "failed";
@@ -82,6 +93,7 @@ export interface IngestDb {
   // ── קריאת מפות ──
   loadStores(): Promise<ExistingStore[]>;
   loadEmployees(): Promise<ExistingEmployee[]>;
+  loadSuppliers(): Promise<ExistingSupplier[]>;
   /** מפה ממזהה הפריט בקומקס למזהה המוצר במסד. */
   loadProductIds(): Promise<Map<number, number>>;
   loadDepartmentIds(): Promise<Set<number>>;
@@ -98,6 +110,13 @@ export interface IngestDb {
   ensureProducts(stubs: readonly { comax_item_id: number; name: string }[]): Promise<number>;
   upsertStores(rows: readonly StoreUpsert[]): Promise<number>;
   upsertEmployees(links: readonly EmployeeLink[], inserts: readonly EmployeeInsert[]): Promise<number>;
+  /** לפי מספר הספק. נכתבים רק המזהה הפנימי והשם. מחזיר כמה שורות נוספו או השתנו. */
+  upsertSuppliers(rows: readonly SupplierUpsert[]): Promise<number>;
+  /**
+   * לפי (מוצר, ספק). נכתב רק סימון "ספק ראשי"; עלות ומק"ט ספק לא נשלחים ולא משתנים.
+   * קישור שאינו ברשימה לא נמחק. מחזיר כמה שורות נוספו או השתנו.
+   */
+  upsertProductSuppliers(rows: readonly ProductSupplierCoreRow[]): Promise<number>;
 
   // ── core: עובדות (החלפת יום שלם) ──
   /**
@@ -107,6 +126,8 @@ export interface IngestDb {
    */
   replaceSalesDay(date: string, rows: readonly SalesDailyCoreRow[], runId: number): Promise<DayReplaceResult>;
   replaceSaleLinesDay(date: string, rows: readonly SaleLineCoreRow[], runId: number): Promise<DayReplaceResult>;
+  /** תמונת המלאי של יום אחד, באותם כללים: היום מוחלף בפעולה אחת, ורשימה ריקה נדחית. */
+  replaceStockDay(date: string, rows: readonly StockDailyCoreRow[], runId: number): Promise<DayReplaceResult>;
 
   // ── mart ותחזוקה ──
   /** מרענן את mart מהתאריך הנתון. מחזיר את פירוט השלבים של mart.refresh_all. */

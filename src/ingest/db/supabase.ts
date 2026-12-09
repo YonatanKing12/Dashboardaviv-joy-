@@ -11,13 +11,14 @@
  * src/app/api/cron רשאי ליצור אותו (כלל ESLint), והוא מעביר אותו לכאן.
  *
  * אצוות: קובץ יכול להיות כמה מגה, ולכן שורות raw וישויות אב נשלחות בכמה קריאות.
- * החלפת יום נשלחת תמיד בקריאה אחת, כי זה מה שהופך אותה לפעולה אחת במסד.
+ * החלפת יום (מכר, שורות קופה, תמונת מלאי) נשלחת תמיד בקריאה אחת, כי זה מה שהופך
+ * אותה לפעולה אחת במסד.
  * כל הקריאות מחזירות ערך jsonb אחד ולא שורות, ולכן מגבלת 1,000 השורות של ה-API
  * (max_rows) אינה חלה עליהן.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { FileKind } from "../file-kinds";
-import type { ExistingEmployee, ExistingStore, ProductCostRow } from "../resolve";
+import type { ExistingEmployee, ExistingStore, ExistingSupplier, ProductCostRow } from "../resolve";
 import type { CostKind, RawLine } from "../types";
 import type { DayReplaceResult, IngestDb, LandedFile } from "./port";
 
@@ -189,6 +190,14 @@ export function createSupabaseIngestDb(client: SupabaseClient): IngestDb {
       );
     },
 
+    async loadSuppliers() {
+      type Row = { id: number; comax_code: number | null; comax_supplier_id: number | null };
+      const rows = await call<Row[]>("lookup", { p_what: "suppliers" });
+      return rows.map(
+        (r): ExistingSupplier => ({ id: r.id, comaxCode: r.comax_code, comaxSupplierId: r.comax_supplier_id }),
+      );
+    },
+
     async loadProductIds() {
       const rows = await call<{ id: number; comax_item_id: number }[]>("lookup", { p_what: "products" });
       return new Map(rows.map((r) => [r.comax_item_id, r.id]));
@@ -255,6 +264,15 @@ export function createSupabaseIngestDb(client: SupabaseClient): IngestDb {
       return Number(await call<number>("upsert_employees", { p_links: links, p_inserts: inserts }));
     },
 
+    upsertSuppliers(rows) {
+      // רק שלוש העמודות האלה נשלחות ונכתבות: "ספק כללי" ו"פעיל" לא משתנים.
+      return writeBatches("upsert_suppliers", rows);
+    },
+
+    upsertProductSuppliers(rows) {
+      return writeBatches("upsert_product_suppliers", rows);
+    },
+
     // ── core: עובדות ──
     replaceSalesDay(date, rows, runId) {
       return replaceDay("replace_sales_day", date, rows, runId);
@@ -262,6 +280,22 @@ export function createSupabaseIngestDb(client: SupabaseClient): IngestDb {
 
     replaceSaleLinesDay(date, rows, runId) {
       return replaceDay("replace_sale_lines_day", date, rows, runId);
+    },
+
+    async replaceStockDay(date, rows, runId) {
+      if (rows.some((r) => r.stock_date !== date)) {
+        throw new Error(`ingest.replace_stock_day: every row must have stock_date ${date}`);
+      }
+      // תמונת מלאי היא כמה אלפי שורות בקריאה אחת, ולכן נשלח רק מה שיש בו ערך:
+      // התאריך עובר כפרמטר, ועלות ושווי נשלחים רק כשהם ידועים.
+      const payload = rows.map((r) => ({
+        store_id: r.store_id,
+        product_id: r.product_id,
+        qty: r.qty,
+        ...(r.unit_cost === null ? {} : { unit_cost: r.unit_cost }),
+        ...(r.stock_value === null ? {} : { stock_value: r.stock_value }),
+      }));
+      return replaceDay("replace_stock_day", date, payload, runId);
     },
 
     // ── mart ותחזוקה ──

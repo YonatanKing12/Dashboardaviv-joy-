@@ -14,8 +14,9 @@
  *   PrtGroups.txt    חלקי. classifier.ts הישן: עמודה 1 מזהה השורה (זה מה ש-Prt מחזיק),
  *                    עמודה 2 הקוד המוצג. השם: שדה הטקסט הראשון מעמודה 3.
  *
- * לא מפוענחים כאן, כי המבנה לא ידוע: Suppliers.txt, Prt_Spk.txt, Snif.txt (ידוע,
- * אבל אין לו יעד: המספר שבקובצי המכירות אינו מ-Snif). הם נוחתים ב-raw בלבד.
+ * Suppliers.txt ו-Prt_Spk.txt מפוענחים ב-parsers/suppliers.ts.
+ * Snif.txt נוחת ב-raw בלבד: המבנה ידוע, אבל אין לו יעד (המספר שבקובצי המכירות
+ * והמלאי אינו מ-Snif).
  */
 import { parseId } from "../text";
 import type { AgentRow, DepartmentRow, ParseResult, ProductGroupRow, ProductRow, StoreRow } from "../types";

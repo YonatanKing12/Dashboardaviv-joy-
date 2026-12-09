@@ -5,7 +5,23 @@ import { describe, expect, it } from "vitest";
 import { MemoryDb } from "./db/memory";
 import { MemoryFtp } from "./ftp/client";
 import { runIngest, type IngestOptions } from "./run";
-import { DEPARTMENTS, file, headerRow, lineRow, PRT, PRT_GROUPS, salesRow, SNIF, SOCHEN, STORE } from "./test-fixtures";
+import {
+  DEPARTMENTS,
+  file,
+  headerRow,
+  lineRow,
+  PRT,
+  PRT_GROUPS,
+  PRT_SPK,
+  prtSpkRow,
+  salesRow,
+  SNIF,
+  SOCHEN,
+  stockRow,
+  STORE,
+  supplierRow,
+  SUPPLIERS,
+} from "./test-fixtures";
 
 const TODAY = "2026-11-08";
 const D = "08.11.26";
@@ -468,5 +484,270 @@ describe("כישלון בשלב", () => {
     expect(second.remainingDates).toEqual([]);
     expect(["2026-11-05", "2026-11-06", "2026-11-07"].every((d) => db.salesOn(d).length === 1)).toBe(true);
     expect(db.runs.map((r) => r.trigger)).toEqual(["backfill", "backfill"]);
+  });
+});
+
+describe("ספקים וקישור פריט-ספק", () => {
+  const withSuppliers = () => ({ ...masters(), "Suppliers.txt": SUPPLIERS, "Prt_Spk.txt": PRT_SPK });
+  const supplier = (db: MemoryDb, code: number) => db.suppliers.find((s) => s.comaxCode === code);
+  const links = (db: MemoryDb) =>
+    [...db.productSuppliers.values()]
+      .map((l) => [
+        db.products.find((p) => p.id === l.product_id)?.comaxItemId,
+        db.suppliers.find((s) => s.id === l.supplier_id)?.comaxCode,
+        l.is_primary,
+      ])
+      .sort();
+
+  it("ספקים נכתבים לפי המספר המוצג, והקישור מתורגם לפי המזהה הפנימי", async () => {
+    const { db, run } = setup(withSuppliers());
+    const summary = await run();
+
+    expect(summary).toMatchObject({ status: "success", rowsFailed: 0 });
+    expect(db.suppliers.map((s) => [s.comaxCode, s.comaxSupplierId, s.name])).toEqual([
+      [10031, 151, "ספק לדוגמה א"],
+      [10058, 204, "ספק לדוגמה ב"],
+    ]);
+    expect(links(db)).toEqual([
+      [1001, 10031, true],
+      [1001, 10058, false],
+      [1002, 10058, true],
+    ]);
+    expect(db.file("suppliers", TODAY)).toMatchObject({ outcome: { parseStatus: "parsed", rowsParsed: 2, rowsFailed: 0 } });
+    expect(db.file("prt_spk", TODAY)).toMatchObject({ outcome: { parseStatus: "parsed", rowsParsed: 3, rowsFailed: 0 } });
+  });
+
+  it("הרצה חוזרת לא מכפילה, ומה שהצינור לא כותב (ספק כללי) לא נדרס", async () => {
+    const { db, ftp, run } = setup(withSuppliers());
+    await run();
+    const first = supplier(db, 10031);
+    if (first) first.isPlaceholder = true;
+    ftp.put("Suppliers.txt", file(supplierRow(151, 10031, "ספק א בשם חדש"), supplierRow(204, 10058, "ספק לדוגמה ב")));
+    const second = await run();
+
+    expect(second.status).toBe("success");
+    expect(db.suppliers).toHaveLength(2);
+    expect(supplier(db, 10031)).toMatchObject({ id: first?.id, name: "ספק א בשם חדש", isPlaceholder: true });
+    expect(db.productSuppliers.size).toBe(3);
+  });
+
+  it("הספק הראשי של פריט עובר לספק אחר, ונשאר אחד בלבד", async () => {
+    const { db, ftp, run } = setup(withSuppliers());
+    await run();
+    ftp.put("Prt_Spk.txt", file(prtSpkRow(1001, 151, false), prtSpkRow(1001, 204, true), prtSpkRow(1002, 204, true)));
+    const second = await run();
+
+    expect(second.status).toBe("success");
+    expect(links(db)).toEqual([
+      [1001, 10031, false],
+      [1001, 10058, true],
+      [1002, 10058, true],
+    ]);
+  });
+
+  it("קישור לספק או לפריט שאינם רשומים נדחה ונרשם, והריצה לא נכשלת", async () => {
+    const { db, run } = setup({
+      ...withSuppliers(),
+      "Prt_Spk.txt": file(prtSpkRow(1001, 151, true), prtSpkRow(1002, 999, true), prtSpkRow(8888, 151, false)),
+    });
+    const summary = await run();
+
+    expect(summary.status).toBe("success"); // קובץ אב: שורות שנדחו נספרות, והריצה אינה חלקית
+    expect(summary.rowsFailed).toBe(2);
+    expect(links(db)).toEqual([[1001, 10031, true]]);
+    expect(db.file("prt_spk", TODAY)).toMatchObject({ outcome: { parseStatus: "parsed", rowsParsed: 3, rowsFailed: 2 } });
+    expect(db.file("prt_spk", TODAY)?.issues.map((i) => i.lineNo)).toEqual([2, 3]);
+  });
+
+  it("קובץ ספקים שמבנהו אינו כמתועד: אף שורה לא נכתבת, והריצה מסומנת חלקית", async () => {
+    const { db, run } = setup({ ...masters(), "Suppliers.txt": file(["ספק", "בלי", "מספרים"], ["x1", "y2", "שם"]) });
+    const summary = await run();
+    expect(summary.status).toBe("partial");
+    expect(db.suppliers).toEqual([]);
+    expect(db.file("suppliers", TODAY)).toMatchObject({ outcome: { parseStatus: "failed", rowsParsed: 0 } });
+  });
+
+  it("קובץ ספקים ריק לא נקלט ולא מוחק ספקים קיימים", async () => {
+    const { db, ftp, run } = setup(withSuppliers());
+    await run();
+    ftp.put("Suppliers.txt", "");
+    ftp.put("Prt_Spk.txt", "\r\n");
+    await run();
+    expect(db.suppliers).toHaveLength(2);
+    expect(db.productSuppliers.size).toBe(3);
+  });
+});
+
+describe("תמונת מלאי מקובץ היתרות", () => {
+  const STOCK_FILE = "Prt_ItrotStore_01.11.26.txt";
+  const YM = "2026-11";
+  const at = (iso: string) => new Date(iso);
+  const EVENING = at("2026-11-08T20:00:00Z"); // 22:00 בישראל, ביום הריצה
+  const SNAPSHOT = file(
+    stockRow(1001, 3, YM, "4.0", "-512.8200", "4.0"),
+    stockRow(1002, 3, YM, "0.0", "48747.5200", "-120.0"),
+    stockRow(1002, 12, YM, "-2.0", "-590.0000", "-4.0"),
+    stockRow(1001, 16, YM, "7.0"),
+  );
+  /** modifiedAt = null: שרת שאינו מדווח מתי הקובץ נכתב. */
+  function stockSetup(content = SNAPSHOT, modifiedAt: Date | null = EVENING) {
+    const ctx = setup(masters());
+    ctx.ftp.put(STOCK_FILE, content, modifiedAt ?? undefined);
+    return ctx;
+  }
+  const stock = (db: MemoryDb, date: string) =>
+    db
+      .stockOn(date)
+      .map((r) => [
+        db.stores.find((s) => s.id === r.store_id)?.comaxStoreId,
+        db.products.find((p) => p.id === r.product_id)?.comaxItemId,
+        r.qty,
+      ])
+      .sort();
+
+  it("נכתבת ליום שבו קומקס כתב את הקובץ, בלי שורות אפס ובלי עלות", async () => {
+    const { db, run } = stockSetup();
+    const summary = await run();
+
+    expect(summary).toMatchObject({ status: "success", rowsFailed: 0 });
+    expect(db.stockDates()).toEqual([TODAY]);
+    expect(stock(db, TODAY)).toEqual([
+      [12, 1002, -2],
+      [16, 1001, 7],
+      [3, 1001, 4],
+    ]);
+    expect(db.stockOn(TODAY).every((r) => r.unit_cost === null && r.stock_value === null)).toBe(true);
+    // ב-raw הקובץ רשום תחת התאריך שבשמו, והשורות כפי שהגיעו (כולל שורת האפס)
+    expect(db.file("prt_itrot_store", "2026-11-01")).toMatchObject({ outcome: { parseStatus: "parsed", rowsParsed: 3, rowsFailed: 0, lineCount: 4 } });
+    expect(db.lastRun().outcome?.steps).toContainEqual({
+      step: "stock",
+      file: STOCK_FILE,
+      modifiedAt: "2026-11-08T20:00:00.000Z",
+      stockDate: TODAY,
+      rows: 3,
+      zeroRows: 1,
+    });
+    expect(db.martRefreshes).toHaveLength(1);
+  });
+
+  it("אותו קובץ שוב: לא יורד פעמיים ל-core ולא מוכפל", async () => {
+    const { db, run } = stockSetup();
+    await run();
+    const second = await run();
+    expect(second.status).toBe("success");
+    expect(second.filesUnchanged).toBe(1);
+    expect(db.stockOn(TODAY)).toHaveLength(3);
+    expect(db.files.filter((f) => f.kind === "prt_itrot_store")).toHaveLength(1);
+  });
+
+  it("קומקס כתב את הקובץ מחדש למחרת: נוסף יום חדש, והיום הקודם נשאר כפי שהיה", async () => {
+    const { db, ftp, run } = stockSetup();
+    await run();
+    ftp.put(STOCK_FILE, file(stockRow(1001, 3, YM, "3.0"), stockRow(1002, 12, YM, "-2.0")), at("2026-11-09T20:00:00Z"));
+    const next = await run({ today: "2026-11-09" });
+
+    expect(next.status).toBe("success");
+    expect(db.stockDates()).toEqual([TODAY, "2026-11-09"]);
+    expect(stock(db, TODAY)).toHaveLength(3);
+    expect(stock(db, "2026-11-09")).toEqual([
+      [12, 1002, -2],
+      [3, 1001, 3],
+    ]);
+    // הקובץ כבר מחוץ לימים האחרונים (שמו נושא את ה-1 בחודש), ובכל זאת נבדק שוב
+    expect(db.files.filter((f) => f.kind === "prt_itrot_store")).toHaveLength(1);
+  });
+
+  it("קובץ שנכתב שוב באותו יום מחליף את היום: שורה שנעלמה נמחקת", async () => {
+    const { db, ftp, run } = stockSetup();
+    await run();
+    ftp.put(STOCK_FILE, file(stockRow(1001, 3, YM, "5.0")), at("2026-11-08T21:30:00Z"));
+    await run();
+    expect(db.stockDates()).toEqual([TODAY]);
+    expect(stock(db, TODAY)).toEqual([[3, 1001, 5]]);
+  });
+
+  it("השרת לא מדווח מתי הקובץ נכתב: נוחת ב-raw, שום מלאי לא נכתב, והריצה חלקית", async () => {
+    const { db, run } = stockSetup(SNAPSHOT, null);
+    const summary = await run();
+    expect(summary.status).toBe("partial");
+    expect(summary.notes.join("\n")).toContain("המלאי לא עודכן");
+    expect(db.stockDaily.size).toBe(0);
+    expect(db.file("prt_itrot_store", "2026-11-01")).toMatchObject({ lines: { length: 4 }, outcome: { parseStatus: "landed", rowsParsed: null } });
+    // בריצה הבאה אותו קובץ לא נוחת שוב
+    const second = await run();
+    expect(second.filesUnchanged).toBe(1);
+  });
+
+  it("קובץ של חודש שעבר שנכתב אחרי סוף החודש: נוחת בלבד, והריצה אינה חלקית בגללו", async () => {
+    const { db, ftp, run } = setup(masters());
+    ftp.put("Prt_ItrotStore_01.10.26.txt", file(stockRow(1001, 3, "2026-10", "9.0")), EVENING);
+    const summary = await run();
+    expect(summary.status).toBe("success");
+    expect(db.stockDaily.size).toBe(0);
+    expect(db.file("prt_itrot_store", "2026-10-01")?.outcome).toMatchObject({ parseStatus: "landed", errorMessage: expect.stringContaining("2026-10") });
+  });
+
+  it("קובץ של חודש שעבר שנכתב ביום האחרון שלו נטען ליום ההוא", async () => {
+    const { db, ftp, run } = setup(masters());
+    ftp.put("Prt_ItrotStore_01.10.26.txt", file(stockRow(1001, 3, "2026-10", "9.0")), at("2026-10-31T20:00:00Z"));
+    await run();
+    expect(db.stockDates()).toEqual(["2026-10-31"]);
+  });
+
+  it("מחסן לא מוכר: השורה נדחית, שאר התמונה נכתבת, והריצה חלקית", async () => {
+    const { db, run } = stockSetup(file(stockRow(1001, 3, YM, "4.0"), stockRow(1001, 77, YM, "2.0")));
+    const summary = await run();
+    expect(summary.status).toBe("partial");
+    expect(summary.rowsFailed).toBe(1);
+    expect(stock(db, TODAY)).toEqual([[3, 1001, 4]]);
+    expect(db.file("prt_itrot_store", "2026-11-01")?.issues[0]?.reason).toContain("מחסן לא מוכר");
+  });
+
+  it("פריט שאינו ב-Prt מקבל מוצר זמני, והיתרה שלו נכתבת", async () => {
+    const { db, run } = stockSetup(file(stockRow(5555, 3, YM, "2.0")));
+    const summary = await run();
+    expect(summary.status).toBe("success");
+    expect(stock(db, TODAY)).toEqual([[3, 5555, 2]]);
+  });
+
+  it("קובץ שכל שורותיו אפס או פגומות לא מוחק תמונה קיימת", async () => {
+    const { db, ftp, run } = stockSetup();
+    await run();
+    ftp.put(STOCK_FILE, file(stockRow(1001, 3, YM, "0.0"), stockRow(1002, 3, YM, "לא מספר")), at("2026-11-08T21:00:00Z"));
+    const second = await run();
+    expect(second.status).toBe("partial");
+    expect(second.notes.join("\n")).toContain("לא הוחלף");
+    expect(db.stockOn(TODAY)).toHaveLength(3);
+    expect(db.file("prt_itrot_store", "2026-11-01")?.outcome?.parseStatus).toBe("failed");
+  });
+
+  it("קובץ ריק (קומקס עוד לא מילא אותו) לא נוחת ולא מוחק", async () => {
+    const { db, ftp, run } = stockSetup();
+    await run();
+    ftp.put(STOCK_FILE, "", at("2026-11-08T21:00:00Z"));
+    const second = await run();
+    expect(second.status).toBe("success");
+    expect(db.stockOn(TODAY)).toHaveLength(3);
+  });
+
+  it("כישלון בכתיבת המלאי: הריצה נכשלת בשלב core, הקובץ מסומן, והתמונה הקודמת נשארת", async () => {
+    const { db, ftp, run } = stockSetup();
+    await run();
+    ftp.put(STOCK_FILE, file(stockRow(1001, 3, YM, "1.0")), at("2026-11-08T21:00:00Z"));
+    db.failOn.add("replaceStockDay");
+    const second = await run();
+    expect(second).toMatchObject({ status: "failed", failedStep: "core" });
+    expect(db.stockOn(TODAY)).toHaveLength(3);
+    expect(db.file("prt_itrot_store", "2026-11-01")?.outcome?.parseStatus).toBe("failed");
+  });
+
+  it("DailyInventory אינו תמונת מלאי: נוחת ב-raw בלבד", async () => {
+    const { db, run } = setup({
+      ...masters(),
+      [`DailyInventory_${D}.txt`]: file([12, 3, 1001, "1.0", ".0000", 2, `${TODAY} 18:36:00`], [3, 12, 1001, "-1.0", ".0000", 2, `${TODAY} 18:36:00`]),
+    });
+    await run();
+    expect(db.file("daily_inventory", TODAY)).toMatchObject({ outcome: { parseStatus: "landed", rowsParsed: null } });
+    expect(db.stockDaily.size).toBe(0);
   });
 });
