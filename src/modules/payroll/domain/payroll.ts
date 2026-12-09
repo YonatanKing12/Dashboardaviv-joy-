@@ -58,8 +58,15 @@
  * 13. מי מנהל ומי סוכן: עובד שתפקידו manager מחושב כמנהל; כל עובד פעיל אחר
  *     (חוץ מבעלים) מחושב כסוכן שעתי [שכבה]. ההחלטה מתקבלת בקורא, לא כאן.
  *
- * מה לא ממומש כאן, בכוונה: צירוף מכירות סלקום למחזור (נוסף בישן ב-1/12/2026
- * במסך השכר בלבד, לא בפורטל; שאלה פתוחה 5 במיפוי).
+ * 14. מכירות סלקום במחזור לבונוס [החלטת הבעלים 9.12.2026: "סוכנים למחזור
+ *     כללי, מנהלים למחזור ברזלים"]: לסוכן, סכום מכירות הסלקום הפעילות שלו בחודש
+ *     התקופה מצורף למדד המחזור (mazor). למנהל, סכום מכירות הסלקום הפעילות של
+ *     הסניף מצורף למדד מחזור המכשירים (mazor_brzl). הצירוף עצמו נעשה לפני
+ *     הקריאה, ב-domain/cellcom-turnover.ts, וכאן הוא מגיע כבר בתוך metrics, עם
+ *     input.cellcom שאומר כמה צורף ולאיזה מדד. מדד שאין לו נתון נשאר "אין נתון":
+ *     סלקום לבדו אינו מחזור (כלל 12). שער הרווחיות (כלל 5) נבדק מול המחזור בלי
+ *     סלקום, כי גם נתון הרווח אינו כולל סלקום. [הקריאה שלנו, לאישור.]
+ *     (בישן צורף מ-1/12/2026 במסך השכר בלבד, לא בפורטל; שאלה 5 במיפוי.)
  */
 
 export type PayScope = "agent" | "manager";
@@ -121,6 +128,17 @@ export type PayrollInput = {
   metrics: Readonly<Record<string, number>>;
   personal: { hourlyRate: number | null; fixedBase: number | null };
   adjustments: readonly Adjustment[];
+  /** כלל 14: מכירות הסלקום של העובד (סוכן) או של הסניף (מנהל) בחודש התקופה. בלי שדה = אין. */
+  cellcom?: CellcomAddition | null;
+};
+
+/** כלל 14: כמה מכירות סלקום יש, לאיזה מדד הן שייכות, והאם צורפו אליו. */
+export type CellcomAddition = {
+  metricKey: string;
+  /** סכום המכירות הפעילות בחודש התקופה, בשקלים. */
+  amount: number;
+  /** true: הסכום כבר בתוך metrics[metricKey]. false: למדד אין נתון, ולכן לא צורף. */
+  added: boolean;
 };
 
 export type NextTier = {
@@ -206,6 +224,8 @@ export type PayrollBreakdown = {
     total: number;
   };
   profitRatio: ProfitRatio | null;
+  /** כלל 14: מכירות הסלקום שנכנסו לחישוב. חסר או null: לא היו (או תוצאה שהוקפאה לפני 9.12.2026). */
+  cellcom?: CellcomAddition | null;
   /** נתונים חסרים שהמשתמש צריך לדעת עליהם. */
   warnings: string[];
 };
@@ -232,6 +252,7 @@ export const METRIC = {
   directBonus: "b_direct",
   profit: "profit",
   turnover: "mazor",
+  deviceTurnover: "mazor_brzl",
 } as const;
 
 const round0 = (n: number) => Math.round(n);
@@ -332,7 +353,10 @@ function buildComponent(
   rule: BonusRule,
   metrics: Readonly<Record<string, number>>,
   period: PeriodTerms,
+  cellcom: CellcomAddition | null = null,
 ): BonusComponent {
+  // כלל 14: כמה מכירות סלקום כבר בתוך המדד הזה, ובתוך המחזור הכללי.
+  const cellcomIn = (key: string) => (cellcom && cellcom.added && cellcom.metricKey === key ? cellcom.amount : 0);
   const tiers = sortTiers(rule.tiers);
   const value = metricOf(metrics, rule.metricKey);
   const factor = forecastFactor(period);
@@ -364,7 +388,9 @@ function buildComponent(
   let gateNote = "";
   if (rule.minProfitPct > 0) {
     const profit = metricOf(metrics, METRIC.profit);
-    const turnover = metricOf(metrics, METRIC.turnover);
+    const turnoverWithCellcom = metricOf(metrics, METRIC.turnover);
+    // הרווח אינו כולל סלקום, ולכן גם המחזור שמולו הוא נבדק.
+    const turnover = turnoverWithCellcom === null ? null : turnoverWithCellcom - cellcomIn(METRIC.turnover);
     if (profit === null || turnover === null) {
       gateOpen = false;
       gateNote = `הבונוס מותנה ברווחיות של ${pct(rule.minProfitPct)} לפחות, ואין נתון רווח או מחזור לבדוק מולו.`;
@@ -409,6 +435,8 @@ function buildComponent(
   } else {
     explain = `${qty(value, rule.unit)} עברו את המדרגה של ${qty(reached.threshold, rule.unit)}, ששווה ${num(round0(reached.payout))} ₪.`;
   }
+  const cellcomHere = cellcomIn(rule.metricKey);
+  if (cellcomHere > 0) explain = `${explain} כולל ${qty(cellcomHere, "nis")} ממכירות סלקום.`;
   if (gateNote) explain = `${explain} ${gateNote}`;
 
   return {
@@ -508,7 +536,13 @@ export function computePayroll(input: PayrollInput): PayrollOutcome {
     };
   }
 
-  const components = rules.map((rule) => buildComponent(rule, metrics, period));
+  // כלל 14.
+  const cellcom = input.cellcom && input.cellcom.amount > 0 ? input.cellcom : null;
+  if (cellcom && !cellcom.added && rules.some((r) => r.metricKey === cellcom.metricKey)) {
+    warnings.push(`מכירות סלקום בסך ${qty(cellcom.amount, "nis")} לא צורפו למחזור, כי עוד אין נתון מחזור בתקופה.`);
+  }
+
+  const components = rules.map((rule) => buildComponent(rule, metrics, period, cellcom));
   const missing = components.filter((c) => c.value === null).map((c) => c.label);
   if (missing.length > 0) warnings.push(`אין נתון עבור: ${missing.join(", ")}.`);
 
@@ -575,6 +609,7 @@ export function computePayroll(input: PayrollInput): PayrollOutcome {
       total: round2(forecastAfterCap - fines),
     },
     profitRatio,
+    cellcom,
     warnings,
   };
 }

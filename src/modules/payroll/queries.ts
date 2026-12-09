@@ -15,6 +15,10 @@
  * לכן השכר מחושב לעובדים אחרים רק במסכי הבעלים; מנהל וסוכן מקבלים חישוב של
  * עצמם בלבד, מאותה פונקציה.
  *
+ * מכירות סלקום (כלל 14 של המנוע) נקראות מ-app.cellcom_monthly_by_agent, מסוכמות במסד.
+ * ה-view רץ בהרשאות הקורא: בעלים רואה הכול, מנהל את הסניף שלו (הסכום שמצורף לו),
+ * סוכן את המכירות של עצמו (הסכום שמצורף לו). לכן כל אחד מקבל לעצמו אותו מספר שהבעלים רואה.
+ *
  * אף שאילתה כאן לא הורצה מול מסד (אין מסד בסביבת הבנייה).
  */
 import "server-only";
@@ -22,6 +26,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireModule, requireRole, type CurrentUser } from "@/lib/auth";
 import { createServerSupabase } from "@/lib/supabase/server";
+import { addCellcomToTurnover, cellcomAmountFor, cellcomTotals, type CellcomMonthlyRow, type CellcomTotals } from "./domain/cellcom-turnover";
 import { fromFrozen } from "./domain/frozen";
 import {
   computePayroll,
@@ -127,15 +132,29 @@ type PeriodData = {
   stores: StoreRow[];
   employeeMetrics: Map<number, Record<string, number>>;
   storeMetrics: Map<number, Record<string, number>>;
+  /** מכירות הסלקום הפעילות של חודש התקופה, לסוכן ולסניף (כלל 14 של המנוע). ריק בתקופה סגורה. */
+  cellcom: CellcomTotals;
   pay: Map<number, { hourlyRate: number | null; fixedBase: number | null }>;
   adjustments: Map<number, AdjustmentView[]>;
 };
 
 /** כל הקלט של תקופה אחת, בקריאות מקבילות. מה שה-RLS מסתיר פשוט לא חוזר. */
-async function readPeriodData(supabase: SupabaseClient, periodId: number): Promise<PeriodData> {
+async function readPeriodData(supabase: SupabaseClient, period: Pick<PeriodRow, "id" | "month" | "status">): Promise<PeriodData> {
+  const periodId = period.id;
   const app = supabase.schema("app");
   const mart = supabase.schema("mart");
-  const [rates, rules, categories, defs, employees, stores, empMetrics, storeMetrics, pay, adjustments] =
+  // מכירות סלקום: מסוכמות במסד (רק פעילות), שורה לכל סניף וסוכן בחודש. לא שורות מכירה בודדות.
+  // ה-RLS של app.cellcom_sales חל גם כאן: סוכן מקבל רק את שלו, מנהל את הסניף שלו.
+  // תקופה סגורה מוצגת מהשורות הקפואות ואינה מחושבת, ולכן אין מה לקרוא.
+  const cellcomRead: PromiseLike<Read<CellcomMonthlyRow>> =
+    period.status === "closed"
+      ? Promise.resolve({ data: [], error: null })
+      : (app
+          .from("cellcom_monthly_by_agent")
+          .select("store_id, employee_id, amount")
+          .eq("month", period.month)
+          .limit(ROW_LIMIT) as PromiseLike<Read<CellcomMonthlyRow>>);
+  const [rates, rules, categories, defs, employees, stores, empMetrics, storeMetrics, pay, adjustments, cellcom] =
     await Promise.all([
       app.from("payroll_period_rates").select("period_id, pay_scope, hourly_rate, base_amount, cap_amount").eq("period_id", periodId),
       app
@@ -155,6 +174,7 @@ async function readPeriodData(supabase: SupabaseClient, periodId: number): Promi
         .select("id, period_id, employee_id, kind, amount, note, created_at")
         .eq("period_id", periodId)
         .order("created_at"),
+      cellcomRead,
     ]);
 
   const metricDefs = rowsOf(defs as Read<MetricDefRow>, "מרשם המדדים");
@@ -250,6 +270,7 @@ async function readPeriodData(supabase: SupabaseClient, periodId: number): Promi
     stores: rowsOf(stores as Read<StoreRow>, "הסניפים"),
     employeeMetrics,
     storeMetrics: storeMetricMap,
+    cellcom: cellcomTotals(rowsOf(cellcom, "מכירות הסלקום")),
     pay: payMap,
     adjustments: adjustmentMap,
   };
@@ -266,12 +287,18 @@ function scopeOf(employee: EmployeeRow): PayScope {
 function computeRow(employee: EmployeeRow, period: PeriodRow, data: PeriodData): PayrollRow {
   const payScope = scopeOf(employee);
   const store = employee.store_id === null ? null : (data.stores.find((s) => s.id === employee.store_id) ?? null);
-  const metrics =
+  const uploaded =
     payScope === "manager"
       ? employee.store_id === null
         ? {}
         : (data.storeMetrics.get(employee.store_id) ?? {})
       : (data.employeeMetrics.get(employee.id) ?? {});
+  // כלל 14: סלקום מצורף למחזור כאן, במקום היחיד שבו נבחרים המדדים של עובד.
+  const { metrics, cellcom } = addCellcomToTurnover(
+    payScope,
+    uploaded,
+    cellcomAmountFor(data.cellcom, payScope, employee.id, employee.store_id),
+  );
   const adjustments: Adjustment[] = (data.adjustments.get(employee.id) ?? []).map((a) => ({
     kind: a.kind,
     amount: a.amount,
@@ -293,6 +320,7 @@ function computeRow(employee: EmployeeRow, period: PeriodRow, data: PeriodData):
       metrics,
       personal: data.pay.get(employee.id) ?? { hourlyRate: null, fixedBase: null },
       adjustments,
+      cellcom,
     }),
   };
 }
@@ -344,7 +372,7 @@ export async function getPayrollScreen(periodId: number | null): Promise<Payroll
   const views = periods.map(toPeriodView);
   if (!period) return { periods: views, period: null, rows: [], summary: summarize([]), problem: "no_period" };
 
-  const data = await readPeriodData(supabase, period.id);
+  const data = await readPeriodData(supabase, period);
   if (period.status !== "closed" && data.rules.length === 0) {
     return { periods: views, period: toPeriodView(period), rows: [], summary: summarize([]), problem: "no_rules" };
   }
@@ -364,7 +392,7 @@ export async function getEmployeePayroll(employeeId: number, periodId: number | 
   const supabase = await createServerSupabase();
   const period = pickPeriod(await readPeriods(supabase), periodId);
   if (!period) return null;
-  const data = await readPeriodData(supabase, period.id);
+  const data = await readPeriodData(supabase, period);
   const rows = await rowsForPeriod(supabase, period, data);
   const row = rows.find((r) => r.employeeId === employeeId);
   if (!row) return null;
@@ -377,7 +405,7 @@ export async function getExportRows(periodId: number | null): Promise<{ period: 
   const supabase = await createServerSupabase();
   const period = pickPeriod(await readPeriods(supabase), periodId);
   if (!period) return null;
-  const data = await readPeriodData(supabase, period.id);
+  const data = await readPeriodData(supabase, period);
   if (period.status !== "closed" && data.rules.length === 0) return null;
   return { period: toPeriodView(period), rows: await rowsForPeriod(supabase, period, data) };
 }
@@ -400,7 +428,7 @@ export async function getRulesScreen(periodId: number | null): Promise<RulesScre
   if (!period) {
     return { periods: views, period: null, rates: { agent: null, manager: null }, rules: [], categories: [], metrics: [], stores: [] };
   }
-  const data = await readPeriodData(supabase, period.id);
+  const data = await readPeriodData(supabase, period);
   return {
     periods: views,
     period: toPeriodView(period),
@@ -492,7 +520,7 @@ export async function getManagerScreen(): Promise<ManagerScreen> {
   if (!period) return { period: null, storeName: null, own: null, team: [] };
 
   const [data, sales] = await Promise.all([
-    readPeriodData(supabase, period.id),
+    readPeriodData(supabase, period),
     supabase
       .schema("mart")
       .from("agent_sales_monthly")
@@ -538,7 +566,7 @@ export async function getPortalScreen(): Promise<PortalScreen> {
   if (!period) return { period: null, own: null, todayTargets: [] };
 
   const [data, targets] = await Promise.all([
-    readPeriodData(supabase, period.id),
+    readPeriodData(supabase, period),
     supabase
       .schema("app")
       .from("daily_targets")
