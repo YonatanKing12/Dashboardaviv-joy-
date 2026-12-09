@@ -1,20 +1,21 @@
 import type { Metadata } from "next";
 import { requireModule } from "@/lib/auth";
-import { EmptyState, Page } from "@/ui";
-import { ProcurementIcon } from "@/ui/icons";
+import { ProcurementNav } from "@/modules/procurement/components/procurement-nav";
+import { SuppliersView } from "@/modules/procurement/components/suppliers-view";
+import { getSuppliersToOrder } from "@/modules/procurement/queries";
+import { Page } from "@/ui";
 
 export const metadata: Metadata = { title: "רכש" };
 
-/** שלד. התוכן נבנה ב-src/modules/procurement ומורכב כאן. */
-export default async function ProcurementPage() {
+export default async function ProcurementPage({ searchParams }: { searchParams: Promise<{ page?: string }> }) {
   await requireModule("procurement");
+  const { page } = await searchParams;
+  const data = await getSuppliersToOrder(Number(page) || 1);
 
   return (
     <Page>
-      <EmptyState icon={<ProcurementIcon />} title="עדיין אין הצעות הזמנה">
-        <p>כאן יופיעו הצעת ההזמנה מכל ספק, העודפים והמלאי שלא זז.</p>
-        <p>ההצעות נשענות על מכירות ומלאי, והן יופיעו אחרי שהנתונים מקומקס ייטענו בפעם הראשונה.</p>
-      </EmptyState>
+      <ProcurementNav active="order" />
+      <SuppliersView data={data} />
     </Page>
   );
 }
