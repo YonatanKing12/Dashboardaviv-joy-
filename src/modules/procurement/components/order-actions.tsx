@@ -2,12 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import { useTransition } from "react";
-import { Button, useToast } from "@/ui";
+import { Button, DownloadLink, useToast } from "@/ui";
 import { setOrderStatus } from "../actions";
 import type { OrderStatus } from "../types";
 
-/** הפעולות על הזמנה שמורה: הדפסה, ומעבר מצב. */
-export function OrderActions({ orderId, status }: { orderId: number; status: OrderStatus }) {
+/** הפעולות על הזמנה שמורה: הדפסה, ייצוא לאקסל, ומעבר מצב. */
+export function OrderActions({ orderId, status, exportHref }: { orderId: number; status: OrderStatus; exportHref: string }) {
   const router = useRouter();
   const { toast } = useToast();
   const [pending, start] = useTransition();
@@ -37,6 +37,7 @@ export function OrderActions({ orderId, status }: { orderId: number; status: Ord
         </Button>
       ) : null}
       <Button onClick={() => window.print()}>הדפסה או שמירה כקובץ</Button>
+      <DownloadLink href={exportHref}>ייצוא לאקסל</DownloadLink>
       {status === "draft" || status === "sent" ? (
         <Button variant="ghost" disabled={pending} onClick={() => move("canceled", "ההזמנה בוטלה")}>
           ביטול ההזמנה

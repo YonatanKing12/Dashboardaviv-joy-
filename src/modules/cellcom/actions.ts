@@ -12,6 +12,8 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { writeAudit } from "@/lib/audit";
 import { requireModule, requireRole } from "@/lib/auth";
+import { xlsxBytesToTableText } from "@/lib/excel";
+import { LEGACY_XLS_MESSAGE, MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL, sniffFileKind } from "@/lib/upload";
 import { createServerSupabase } from "@/lib/supabase/server";
 import { keyForText, matchModel } from "./domain/model";
 import { checkVoidReason, isIsoDate, parseAmount, todayInIsrael, validateSale, type SaleField } from "./domain/sale";
@@ -22,8 +24,6 @@ const GENERIC_ERROR = "השמירה נכשלה. כדאי לנסות שוב, וא
 const UNIQUE_VIOLATION = "23505";
 const FOREIGN_KEY_VIOLATION = "23503";
 const DISTRIBUTOR_SETTING_KEY = "cellcom.distributor_supplier_id";
-// פעולת שרת מקבלת עד 1MB כברירת מחדל של Next; דוח מלאי של סלקום קטן מזה בהרבה.
-const MAX_STOCK_FILE_BYTES = 900 * 1024;
 
 function revalidateCellcom() {
   revalidatePath("/cellcom", "layout");
@@ -382,17 +382,20 @@ export async function deleteAlias(input: unknown): Promise<ActionResult> {
 export type UploadStockResult = ActionResult<{ items: number; unmatched: number; skipped: number; snapshotDate: string }>;
 
 /**
- * מעלה דוח מלאי סלקום: הדוח כפי שיורד מקומקס, או CSV. אותו קובץ לא נטען פעמיים.
+ * מעלה דוח מלאי סלקום: הדוח כפי שיורד מקומקס, קובץ אקסל (xlsx) או CSV. אותו קובץ לא נטען פעמיים.
  * הצילום והשורות נכתבים בשתי קריאות; אם השורות נכשלות, הצילום נמחק.
  */
 export async function uploadStock(formData: FormData): Promise<UploadStockResult> {
   await requireRole("owner");
   const file = formData.get("file");
   if (!(file instanceof File) || file.size === 0) return { ok: false, message: "צריך לבחור קובץ" };
-  if (file.size > MAX_STOCK_FILE_BYTES) return { ok: false, message: "הקובץ גדול מדי לדוח מלאי של סלקום (עד 900KB). האם נבחר הקובץ הנכון?" };
+  if (file.size > MAX_UPLOAD_BYTES) return { ok: false, message: `הקובץ גדול מדי לדוח מלאי של סלקום (עד ${MAX_UPLOAD_LABEL}). האם נבחר הקובץ הנכון?` };
 
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const decoded = decodeStockBytes(bytes);
+  // xlsx מומר לטבלת טקסט ונקרא כמו CSV. הדוח כפי שיורד מקומקס (טבלת HTML) נקרא ישירות.
+  const kind = sniffFileKind(bytes);
+  if (kind === "legacy-xls") return { ok: false, message: LEGACY_XLS_MESSAGE };
+  const decoded = kind === "xlsx" ? await xlsxBytesToTableText(bytes) : decodeStockBytes(bytes);
   if (!decoded.ok) return decoded;
   const parsed = parseStockText(decoded.text);
   if (!parsed.ok) return parsed;

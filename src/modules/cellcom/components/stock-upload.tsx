@@ -2,10 +2,11 @@
 
 import { useRef, useState, useTransition } from "react";
 import { formatDate, formatNumber } from "@/lib/format";
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from "@/lib/upload";
 import { Button, useToast } from "@/ui";
 import { uploadStock } from "../actions";
 
-/** העלאת קובץ המלאי: הדוח כפי שיורד מקומקס, או CSV. */
+/** העלאת קובץ המלאי: הדוח כפי שיורד מקומקס, קובץ אקסל (xlsx) או CSV. */
 export function StockUpload() {
   const inputRef = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState<string | null>(null);
@@ -18,8 +19,8 @@ export function StockUpload() {
     const formData = new FormData(event.currentTarget);
     setError(null);
     const file = formData.get("file");
-    if (file instanceof File && file.size > 900 * 1024) {
-      setError("הקובץ גדול מדי לדוח מלאי של סלקום (עד 900KB). האם נבחר הקובץ הנכון?");
+    if (file instanceof File && file.size > MAX_UPLOAD_BYTES) {
+      setError(`הקובץ גדול מדי לדוח מלאי של סלקום (עד ${MAX_UPLOAD_LABEL}). האם נבחר הקובץ הנכון?`);
       return;
     }
     startTransition(async () => {
@@ -55,7 +56,7 @@ export function StockUpload() {
             ref={inputRef}
             type="file"
             name="file"
-            accept=".xls,.csv,.htm,.html,.txt"
+            accept=".xls,.xlsx,.csv,.htm,.html,.txt"
             required
             className="sr-only"
             onChange={(e) => {
@@ -63,7 +64,7 @@ export function StockUpload() {
               setError(null);
             }}
           />
-          <span className="min-w-0 truncate">{fileName ?? "בחירת קובץ: דוח שווי מלאי מקומקס, או CSV"}</span>
+          <span className="min-w-0 truncate">{fileName ?? "בחירת קובץ: דוח שווי מלאי מקומקס, אקסל או CSV"}</span>
         </label>
         <Button type="submit" variant="primary" loading={pending} disabled={!fileName}>
           העלאת הקובץ

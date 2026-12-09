@@ -77,3 +77,22 @@ type ButtonLinkProps = ComponentProps<typeof Link> & {
 export function ButtonLink({ variant, size, block, className, ...rest }: ButtonLinkProps) {
   return <Link className={cx(buttonClasses({ variant, size, block }), className)} {...rest} />;
 }
+
+type DownloadLinkProps = Omit<ComponentProps<"a">, "download"> & {
+  href: string;
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  block?: boolean;
+};
+
+/**
+ * קישור להורדת קובץ (ייצוא לאקסל, קובץ לרואה החשבון) שנראה כמו כפתור.
+ * קישור רגיל ולא Link: היעד הוא נתיב שמחזיר קובץ, לא מסך.
+ */
+export function DownloadLink({ variant, size, block, className, children, ...rest }: DownloadLinkProps) {
+  return (
+    <a download className={cx(buttonClasses({ variant, size, block }), className)} {...rest}>
+      {children}
+    </a>
+  );
+}

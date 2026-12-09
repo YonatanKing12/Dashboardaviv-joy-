@@ -12,6 +12,8 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { writeAudit } from "@/lib/audit";
 import { requireModule } from "@/lib/auth";
+import { xlsxUploadToTableText } from "@/lib/excel";
+import type { FileText } from "@/lib/upload";
 import { createServerSupabase } from "@/lib/supabase/server";
 import { MAX_CHECK_AMOUNT, parseChecksFile } from "./domain/checks-file";
 import { planCheckImport, type CheckImportPlan, type ExistingCheck, type LinkedCheckRow } from "./domain/check-import-plan";
@@ -348,6 +350,19 @@ async function prepareImport(fileName: string, text: string): Promise<PreparedIm
       token,
     },
   };
+}
+
+/**
+ * קובץ xlsx (שיקים או כרטסת ספק) כטבלת טקסט, הצורה שהמפענחים של המודול קוראים.
+ * לא שומר דבר: הטקסט חוזר לדפדפן, ומשם הוא ממשיך כמו קובץ CSV.
+ */
+export async function convertXlsxFile(formData: FormData): Promise<FileText> {
+  await requireModule("finance");
+  try {
+    return await xlsxUploadToTableText(formData.get("file"));
+  } catch (error) {
+    return failure("convertXlsxFile", error);
+  }
 }
 
 /** תצוגה מקדימה: מה הייבוא יעשה. לא כותב דבר. */

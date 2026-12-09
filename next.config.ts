@@ -4,6 +4,14 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   // אין ignoreBuildErrors: שגיאת טיפוסים מפילה את הבנייה (ARCHITECTURE סעיף 3).
+  experimental: {
+    serverActions: {
+      // ברירת המחדל של Next היא 1MB לפעולת שרת. קובץ שיקים, כרטסת ספק או דוח מלאי
+      // מגיעים לכמה מגה: הגבול לקובץ הוא 4MB (MAX_UPLOAD_BYTES ב-src/lib/upload.ts),
+      // וקובץ עברי בקידוד ישן מוכפל כשהוא נשלח כטקסט. נשאר מתחת ל-10MB שה-proxy מעביר.
+      bodySizeLimit: "8mb",
+    },
+  },
   async headers() {
     return [
       {

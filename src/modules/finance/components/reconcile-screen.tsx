@@ -2,12 +2,12 @@
 
 import { useRef, useState, useTransition } from "react";
 import { formatDate, formatNumber, formatShekel } from "@/lib/format";
+import { readFileAsText } from "@/lib/upload";
 import { Button, Stat, StatGroup, Tabs } from "@/ui";
-import { runReconciliation } from "../actions";
+import { convertXlsxFile, runReconciliation } from "../actions";
 import type { ReconPair, ReconRow } from "../domain/reconcile";
 import type { ReconciliationView } from "../types";
 import { Money, Notice } from "./parts";
-import { readFileAsText } from "./read-file";
 
 const SHOWN = 200;
 
@@ -90,7 +90,7 @@ export function ReconcileScreen({ supplierId, initialResult = null }: { supplier
     if (!chosen) return;
     setError(null);
     startTransition(async () => {
-      const read = await readFileAsText(chosen);
+      const read = await readFileAsText(chosen, convertXlsxFile);
       if (!read.ok) return setError(read.message);
       try {
         const response = await runReconciliation({ supplierId, fileName: chosen.name, text: read.text });
@@ -106,7 +106,7 @@ export function ReconcileScreen({ supplierId, initialResult = null }: { supplier
 
   const picker = (
     <>
-      <input ref={input} type="file" accept=".csv,.txt,.tsv,.xls,.html,text/csv,text/plain" className="sr-only" onChange={(e) => choose(e.target.files?.[0])} />
+      <input ref={input} type="file" accept=".xlsx,.csv,.txt,.tsv,.xls,.html,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only" onChange={(e) => choose(e.target.files?.[0])} />
       <Button variant={result ? "secondary" : "primary"} loading={pending} onClick={() => input.current?.click()}>
         {result ? "בחירת קובץ אחר" : "בחירת קובץ הכרטסת"}
       </Button>
@@ -117,11 +117,11 @@ export function ReconcileScreen({ supplierId, initialResult = null }: { supplier
     return (
       <div className="flex max-w-prose flex-col items-start gap-3">
         <p className="text-ink-muted">
-          מעלים את הכרטסת שהספק שלח כקובץ CSV, עם עמודת תאריך ועמודות חובה וזכות (או עמודת סכום אחת). המערכת משווה אותה לתנועות שלנו באותם תאריכים. שום דבר לא
+          מעלים את הכרטסת שהספק שלח כקובץ אקסל (xlsx) או CSV, עם עמודת תאריך ועמודות חובה וזכות (או עמודת סכום אחת). המערכת משווה אותה לתנועות שלנו באותם תאריכים. שום דבר לא
           נשמר ולא משתנה.
         </p>
         {picker}
-        <p className="text-sm text-ink-muted">קובצי PDF ותמונות לא נתמכים בגרסה הזאת. אם הספק שלח PDF, מבקשים ממנו את הכרטסת כאקסל ושומרים כ-CSV.</p>
+        <p className="text-sm text-ink-muted">קובצי PDF ותמונות לא נתמכים בגרסה הזאת. אם הספק שלח PDF, מבקשים ממנו את הכרטסת כקובץ אקסל.</p>
         {error ? <Notice tone="danger">{error}</Notice> : null}
       </div>
     );

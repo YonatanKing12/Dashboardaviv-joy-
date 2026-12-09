@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { formatShekel } from "@/lib/format";
-import { ButtonLink, EmptyState, Section, Stat, StatGroup } from "@/ui";
+import { DownloadLink, EmptyState, Section, Stat, StatGroup } from "@/ui";
 import { AlertIcon } from "@/ui/icons";
 import type { PayrollScreen } from "../types";
 import type { AdjustmentView, PayrollRow, PeriodView } from "../types";
@@ -49,9 +49,10 @@ export function OwnerPayroll({
         <PeriodLine period={period}>{period.status === "active" ? <DataDateForm period={period} /> : null}</PeriodLine>
         <PayrollHeadline period={period} summary={screen.summary} />
         <div className="flex flex-wrap gap-2">
-          <ButtonLink href={exportHref} prefetch={false} variant="secondary">
-            קובץ לרואה החשבון
-          </ButtonLink>
+          <DownloadLink href={`${exportHref}&format=xlsx`}>קובץ לרואה החשבון (אקסל)</DownloadLink>
+          <DownloadLink href={exportHref} variant="ghost">
+            אותו קובץ כ-CSV
+          </DownloadLink>
           {period.status === "active" ? <ClosePeriodButton period={period} blockedReason={blockedReason} /> : null}
         </div>
       </div>

@@ -1,5 +1,5 @@
 /** רכיבי הבסיס. מסכים ומודולים מייבאים מכאן: `import { Button, Stat } from "@/ui"`. */
-export { Button, ButtonLink, buttonClasses, type ButtonVariant, type ButtonSize } from "./button";
+export { Button, ButtonLink, DownloadLink, buttonClasses, type ButtonVariant, type ButtonSize } from "./button";
 export { Input, Select, Field } from "./field";
 export { Dialog, Sheet } from "./dialog";
 export { Tabs, type TabItem } from "./tabs";

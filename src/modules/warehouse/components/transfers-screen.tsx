@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { formatDate, formatDateTime, formatNumber } from "@/lib/format";
-import { ButtonLink, EmptyState, Stat, StatGroup } from "@/ui";
+import { ButtonLink, DownloadLink, EmptyState, Stat, StatGroup } from "@/ui";
 import { WarehouseIcon } from "@/ui/icons";
 import type { TransferView } from "../domain/view";
 import type {
@@ -176,6 +176,17 @@ export function TransfersScreen(props: TransfersScreenProps) {
               השמירה מצלמת את הרשימה כפי שהיא עכשיו{storeId !== null ? ", לכל הסניפים" : ""}. בדוח השמור מסמנים כל העברה
               שבוצעה, והסימון נשמר.
             </p>
+          </div>
+        ) : null}
+
+        {view.lineCount > 0 ? (
+          <div>
+            <DownloadLink
+              size="sm"
+              href={hrefWith(`${path}/export`, { store: props.lockedStore ? null : storeId, dept: departmentId, fresh })}
+            >
+              ייצוא לאקסל
+            </DownloadLink>
           </div>
         ) : null}
 

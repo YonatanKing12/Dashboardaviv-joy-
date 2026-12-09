@@ -102,7 +102,7 @@ export function OrderView({ order, basePath = "/procurement" }: { order: OrderDe
         </div>
       </div>
 
-      <OrderActions orderId={order.id} status={order.status} />
+      <OrderActions orderId={order.id} status={order.status} exportHref={`${basePath}/orders/${order.id}/export`} />
     </>
   );
 }

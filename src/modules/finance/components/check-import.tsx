@@ -3,11 +3,11 @@
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
 import { formatDate, formatNumber } from "@/lib/format";
+import { readFileAsText } from "@/lib/upload";
 import { Button, ButtonLink, useToast } from "@/ui";
-import { confirmCheckImport, previewCheckImport } from "../actions";
+import { confirmCheckImport, convertXlsxFile, previewCheckImport } from "../actions";
 import type { CheckImportPreview, ImportPreviewRow } from "../types";
 import { Money, Notice } from "./parts";
-import { readFileAsText } from "./read-file";
 
 function Line({ label, count, amount, tone }: { label: string; count: number; amount?: number; tone?: "danger" }) {
   return (
@@ -75,7 +75,7 @@ export function CheckImport({ base, initialPreview = null }: { base: string; ini
     setPreview(null);
     setSaved(null);
     startTransition(async () => {
-      const read = await readFileAsText(chosen);
+      const read = await readFileAsText(chosen, convertXlsxFile);
       if (!read.ok) return setError(read.message);
       const payload = { fileName: chosen.name, text: read.text };
       try {
@@ -120,12 +120,12 @@ export function CheckImport({ base, initialPreview = null }: { base: string; ini
       {!preview ? (
         <div className="flex flex-col items-start gap-3">
           <p className="text-ink-muted">
-            מעלים את דוח השיקים מקומקס כקובץ CSV. לפני שמשהו נשמר תוצג כאן תצוגה מקדימה: כמה שיקים חדשים, כמה כבר קיימים, ומה נדחה.
+            מעלים את דוח השיקים מקומקס, כקובץ אקסל (xlsx) או CSV. לפני שמשהו נשמר תוצג כאן תצוגה מקדימה: כמה שיקים חדשים, כמה כבר קיימים, ומה נדחה.
           </p>
           <input
             ref={input}
             type="file"
-            accept=".csv,.txt,.tsv,.xls,.html,text/csv,text/plain"
+            accept=".xlsx,.csv,.txt,.tsv,.xls,.html,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             className="sr-only"
             id="checks-file"
             onChange={(e) => choose(e.target.files?.[0])}
