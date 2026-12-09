@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   SKIP_REASONS,
+  SOURCE_PRIORITY,
   buildProductIndex,
   buildStoreIndex,
   checkSaleRow,
+  compareBytes,
+  compareSources,
   isMigratableDate,
+  monthlyVsReported,
+  planDaySources,
   planEmployees,
   planProducts,
   planReported,
@@ -12,6 +17,7 @@ import {
   planStores,
   resolveProduct,
   resolveStore,
+  sourceRank,
   sourceSpace,
   summarizeTargetRows,
 } from "./mapping.mjs";
@@ -140,7 +146,7 @@ describe("מוצרים שנוצרים מהמכירות", () => {
       sale({ product_comax_id: "ZZZ9", product_name: "שם מהמכירה" }),
       sale({ product_comax_id: "ZZZ9", product_name: "שם עדכני", sale_date: "2026-07-01" }),
       sale({ product_comax_id: "NONAME", product_name: null }),
-      sale({ product_comax_id: "5555", source: null, warehouse_id: 3, product_name: "" }),
+      sale({ product_comax_id: "5555", source: null, warehouse_id: 3, product_name: "", sale_date: "2026-06-11" }),
       sale({ product_comax_id: "JUNK", warehouse_id: 347540008 }),
       sale({ product_comax_id: "A100" }),
       sale({ product_comax_id: "DUP" }),
@@ -179,11 +185,11 @@ describe("מכירות → core.sales_daily", () => {
       [
         sale({ sale_date: "1943-01-01" }),
         sale({ warehouse_id: null }),
-        sale({ warehouse_id: 347540008, source: "komax-10627-2026-09-17", total_amount: "70" }),
-        sale({ warehouse_id: 12, source: "" }),
+        sale({ warehouse_id: 347540008, source: "komax-10627-2026-09-17", total_amount: "70", sale_date: "2026-06-12" }),
+        sale({ warehouse_id: 12, source: "", sale_date: "2026-06-11" }),
         sale({ product_comax_id: "DUP" }),
         sale({ product_comax_id: "NEW" }),
-        sale({ product_comax_id: "abc", source: null, warehouse_id: 3 }),
+        sale({ product_comax_id: "abc", source: null, warehouse_id: 3, sale_date: "2026-06-11" }),
         sale({ sale_date: "2026-10-05" }),
         sale({ qty: null }),
       ],
@@ -207,7 +213,7 @@ describe("מכירות → core.sales_daily", () => {
     for (const s of plan.skipped.list()) expect(SKIP_REASONS[s.reason]).toBe(s.label);
   });
 
-  it("אותה מכירה בשורת SFTP ובשורת komax: נשארת שורת ה-SFTP, בלי חיבור", () => {
+  it("אותה מכירה בשורת SFTP ובשורת komax: נשארת שורת ה-SFTP, בלי חיבור (היום: כי SFTP הוא המקור של היום)", () => {
     const plan = planSales(
       [
         sale({ sale_date: "2026-09-20", warehouse_id: 1, product_comax_id: "A100", qty: "1", total_amount: "100" }),
@@ -216,8 +222,8 @@ describe("מכירות → core.sales_daily", () => {
       ctx,
     );
     expect(plan.rows).toEqual([{ sale_date: "2026-09-20", store_id: 1, product_id: 10, qty: 1, revenue: 101 }]);
-    expect(reasons(plan)).toEqual({ superseded_by_sftp_row: 1 });
-    expect(plan.overlapDays).toBe(1);
+    expect(reasons(plan)).toEqual({ superseded_by_better_source: 1 });
+    expect(plan.overlapDays).toBe(0);
     expect(plan.bySource).toEqual([
       { source: "(ריק: SFTP)", rows: 1, migrated: 1, skipped: 0 },
       { source: "komax-test", rows: 1, migrated: 0, skipped: 1 },
@@ -236,6 +242,214 @@ describe("מכירות → core.sales_daily", () => {
     const summary = summarizeTargetRows(plan.rows);
     expect(summary.byMonth.get("2026-06")).toEqual({ rows: 2, qty: 4, revenue: 250 });
     expect(summary.byStoreMonth.get("2|2026-06").revenue).toBe(50);
+  });
+});
+
+describe("מקור אחד ליום (7.1 סעיף 5)", () => {
+  const ctx = { storeIndex, productIndex, pipelineDays: new Set(["2026-10-05"]) };
+  const SFTP = null;
+  const A = "komax-29sep2026";
+  const B = "komax-6jun2026";
+  const C = "komax-10627-2026-09-17";
+  // שורת SFTP תקינה: מחסן פנימי 3 (= מחסן 1) ומזהה פנימי 1001 (= מוצר 10).
+  const sftpSale = (over = {}) => sale({ source: SFTP, warehouse_id: 3, product_comax_id: "1001", ...over });
+
+  it("סדר העדיפות: SFTP, אחריו 29sep, 6jun, 10627, ואחריהם כל מקור אחר", () => {
+    expect(SOURCE_PRIORITY).toEqual(["", A, B, C]);
+    expect([null, "  ", "", A, ` ${A} `, B, C, "komax-2jun2026", "anything"].map(sourceRank)).toEqual([0, 0, 0, 1, 1, 2, 3, 4, 4]);
+    const order = ["zz", C, "komax-2jun2026", B, A, ""].sort(compareSources);
+    expect(order).toEqual(["", A, B, C, "komax-2jun2026", "zz"]);
+  });
+
+  it("מקורות שאינם ברשימה מסודרים לפי בתים, כמו collate \"C\", ולא לפי סדר מילוני", () => {
+    expect(compareBytes("Zbatch", "abatch")).toBeLessThan(0);
+    expect("Zbatch".localeCompare("abatch")).toBeGreaterThan(0);
+    expect(compareBytes("a", "ab")).toBeLessThan(0);
+    expect(compareBytes("ab", "ab")).toBe(0);
+    // תו מחוץ ל-BMP מול תו גבוה בתוך ה-BMP: סדר UTF-8 שונה מסדר יחידות UTF-16 של JavaScript.
+    expect(compareBytes("\u{1F600}", "\uFFFD")).toBeGreaterThan(0);
+    expect("\u{1F600}" < "\uFFFD").toBe(true);
+    expect(["abatch", "Zbatch", "komax-x"].sort(compareSources)).toEqual(["Zbatch", "abatch", "komax-x"]);
+  });
+
+  it("מכל יום עובר מקור אחד בלבד, גם כשהמוצרים והמחסנים של האצוות שונים", () => {
+    const plan = planSales(
+      [
+        sale({ sale_date: "2026-07-01", source: A, total_amount: "100" }),
+        sale({ sale_date: "2026-07-01", source: B, warehouse_id: 3, product_comax_id: "B200", total_amount: "40" }),
+        sale({ sale_date: "2026-07-01", source: C, warehouse_id: 9, total_amount: "30" }),
+        sale({ sale_date: "2026-07-02", source: B, total_amount: "50" }),
+        sale({ sale_date: "2026-07-02", source: C, warehouse_id: 3, total_amount: "60" }),
+        sftpSale({ sale_date: "2026-07-03", total_amount: "70" }),
+        sale({ sale_date: "2026-07-03", source: A, product_comax_id: "B200", total_amount: "80" }),
+        sale({ sale_date: "2026-07-04", source: C, total_amount: "90" }),
+      ],
+      ctx,
+    );
+    expect(plan.rows).toEqual([
+      { sale_date: "2026-07-01", store_id: 1, product_id: 10, qty: 2, revenue: 100 },
+      { sale_date: "2026-07-02", store_id: 1, product_id: 10, qty: 2, revenue: 50 },
+      { sale_date: "2026-07-03", store_id: 1, product_id: 10, qty: 2, revenue: 70 },
+      { sale_date: "2026-07-04", store_id: 1, product_id: 10, qty: 2, revenue: 90 },
+    ]);
+    expect(reasons(plan)).toEqual({ superseded_by_better_source: 4 });
+    expect(plan.skipped.list()[0]).toMatchObject({ reason: "superseded_by_better_source", rows: 4, qty: 8, revenue: 210 });
+    expect(plan.skippedByMonth.get("2026-07")).toEqual({ rows: 4, qty: 8, revenue: 210 });
+    expect(plan.daysMultiSource).toBe(3);
+    expect(plan.sourceDays).toEqual([
+      { source: "(ריק: SFTP)", days_won: 1, days_lost: 0 },
+      { source: A, days_won: 1, days_lost: 1 },
+      { source: B, days_won: 1, days_lost: 1 },
+      { source: C, days_won: 1, days_lost: 2 },
+    ]);
+    expect(plan.bySource.find((s) => s.source === C)).toEqual({ source: C, rows: 3, migrated: 1, skipped: 2 });
+    expect(plan.overlapDays).toBe(0);
+  });
+
+  it("מקור שאינו ברשימה מפסיד לכל מקור רשום; בין שניים כאלה מכריע סדר הבתים; רווחים סביב השם לא נחשבים", () => {
+    const plan = planSales(
+      [
+        sale({ sale_date: "2026-07-01", source: "komax-2jun2026", total_amount: "1" }),
+        sale({ sale_date: "2026-07-01", source: C, total_amount: "2", warehouse_id: 3 }),
+        sale({ sale_date: "2026-07-02", source: "abatch", total_amount: "3" }),
+        sale({ sale_date: "2026-07-02", source: "Zbatch", total_amount: "4", warehouse_id: 3 }),
+        sale({ sale_date: "2026-07-03", source: ` ${A} `, total_amount: "5" }),
+        sale({ sale_date: "2026-07-03", source: A, total_amount: "6", warehouse_id: 3 }),
+      ],
+      ctx,
+    );
+    expect(plan.rows.map((r) => [r.sale_date, r.revenue])).toEqual([
+      ["2026-07-01", 2],
+      ["2026-07-02", 4],
+      ["2026-07-03", 5],
+      ["2026-07-03", 6],
+    ]);
+    expect(reasons(plan)).toEqual({ superseded_by_better_source: 2 });
+    expect(plan.daysMultiSource).toBe(2);
+    expect(plan.sourceDays.map((s) => s.source)).toEqual([A, C, "Zbatch", "abatch", "komax-2jun2026"]);
+  });
+
+  it("התוצאה לא תלויה בסדר השורות", () => {
+    const rows = [
+      sale({ sale_date: "2026-07-01", source: "abatch", total_amount: "1" }),
+      sale({ sale_date: "2026-07-01", source: "Zbatch", total_amount: "2" }),
+      sale({ sale_date: "2026-07-01", source: "komax-x", total_amount: "3" }),
+      sale({ sale_date: "2026-07-02", source: C, total_amount: "4" }),
+      sale({ sale_date: "2026-07-02", source: B, total_amount: "5" }),
+      sftpSale({ sale_date: "2026-07-03", total_amount: "6" }),
+      sale({ sale_date: "2026-07-03", source: A, total_amount: "7" }),
+    ];
+    const forward = planSales(rows, ctx);
+    const backward = planSales([...rows].reverse(), ctx);
+    const byDate = (plan) => [...plan.rows].sort((x, y) => compareBytes(x.sale_date, y.sale_date));
+    expect(byDate(forward).map((r) => r.revenue)).toEqual([2, 5, 6]);
+    expect(byDate(backward)).toEqual(byDate(forward));
+    expect(backward.sourceDays).toEqual(forward.sourceDays);
+    expect([...planDaySources([...rows].reverse()).winners].sort()).toEqual([...planDaySources(rows).winners].sort());
+  });
+
+  it("היום נקבע לפני זיהוי מחסן ומוצר: יום שהאצווה העדיפה שלו כולה נפסלה נשאר ריק", () => {
+    const plan = planSales(
+      [
+        sale({ sale_date: "2026-07-01", source: A, warehouse_id: 347540008, total_amount: "100" }),
+        sale({ sale_date: "2026-07-01", source: A, warehouse_id: null, total_amount: "10" }),
+        sale({ sale_date: "2026-07-01", source: B, total_amount: "100" }),
+        sftpSale({ sale_date: "2026-07-02", product_comax_id: "abc" }),
+        sale({ sale_date: "2026-07-02", source: A }),
+        // יום ששייך לצינור: המקור של היום עדיין נבחר קודם, והשורה שלו מדולגת כ"יום של הצינור".
+        sale({ sale_date: "2026-10-05", source: A }),
+        sale({ sale_date: "2026-10-05", source: B }),
+      ],
+      ctx,
+    );
+    expect(plan.rows).toEqual([]);
+    expect(reasons(plan)).toEqual({
+      superseded_by_better_source: 3,
+      unknown_store_code: 1,
+      no_store: 1,
+      bad_product_id: 1,
+      day_owned_by_pipeline: 1,
+    });
+  });
+
+  it("תאריך לא תקין קודם לכלל: השורה מדולגת בגלל התאריך, ולא משתתפת בבחירת המקור", () => {
+    const rows = [
+      sale({ sale_date: "1899-12-30", source: B }),
+      sftpSale({ sale_date: "1899-12-30" }),
+      sale({ sale_date: null, source: C }),
+      sale({ sale_date: "2026-07-01", source: C }),
+    ];
+    const days = planDaySources(rows);
+    expect([...days.winners]).toEqual([["2026-07-01", C]]);
+    expect(days.daysMultiSource).toBe(0);
+    expect(days.sourceDays).toEqual([{ source: C, days_won: 1, days_lost: 0 }]);
+    const plan = planSales(rows, ctx);
+    expect(reasons(plan)).toEqual({ date_out_of_range: 3 });
+    expect(plan.rows).toHaveLength(1);
+  });
+
+  it("checkSaleRow: הסדר הוא תאריך, מקור, ואז שאר הבדיקות; בלי מפת הימים הכלל לא מופעל", () => {
+    const winners = new Map([["2026-06-10", A]]);
+    expect(checkSaleRow(sale({ sale_date: "1899-12-30", source: B }), storeIndex, winners).skip).toBe("date_out_of_range");
+    expect(checkSaleRow(sale({ source: B, warehouse_id: null, qty: "abc" }), storeIndex, winners)).toEqual({
+      skip: "superseded_by_better_source",
+      qty: 0,
+      revenue: 200,
+    });
+    expect(checkSaleRow(sale({ source: A, warehouse_id: null }), storeIndex, winners).skip).toBe("no_store");
+    expect(checkSaleRow(sale({ source: ` ${A}` }), storeIndex, winners).ok.storeId).toBe(1);
+    expect(checkSaleRow(sale({ source: B }), storeIndex).ok.storeId).toBe(1);
+  });
+
+  it("מוצר נוצר רק לשורה ששרדה את הכלל: מוצר שרק אצווה שנדחתה צריכה לא נוצר", () => {
+    const sales = [
+      sale({ sale_date: "2026-07-01", source: A, product_comax_id: "WIN1", product_name: "של המקור שעבר" }),
+      sale({ sale_date: "2026-07-01", source: B, product_comax_id: "LOSE1", product_name: "של המקור שנדחה" }),
+      // המקור העדיף של היום כולו במחסן לא מזוהה: אף אחת משתי האצוות לא יוצרת מוצר.
+      sale({ sale_date: "2026-07-02", source: A, product_comax_id: "JUNK1", warehouse_id: 347540008 }),
+      sale({ sale_date: "2026-07-02", source: B, product_comax_id: "LOSE2" }),
+      // מוצר שנדחה ביום אחד ועבר ביום אחר נוצר, והשם נלקח רק מהשורה שעברה.
+      sale({ sale_date: "2026-07-03", source: B, product_comax_id: "BOTH", product_name: "שם מהשורה שעברה" }),
+      sale({ sale_date: "2026-07-04", source: B, product_comax_id: "BOTH", product_name: "שם מהשורה שנדחתה" }),
+      sale({ sale_date: "2026-07-04", source: A, product_comax_id: "A100" }),
+      // שורת SFTP דוחה את שורת ה-komax של אותו יום, והמוצר שלה נוצר לפי מזהה פנימי.
+      sale({ sale_date: "2026-07-05", source: null, warehouse_id: 3, product_comax_id: "7777", product_name: "מה-SFTP" }),
+      sale({ sale_date: "2026-07-05", source: A, product_comax_id: "LOSE3" }),
+    ];
+    const legacyProducts = [{ comax_id: "LOSE1", name: "בקטלוג הישן" }, { comax_id: "WIN1", name: "בקטלוג הישן" }];
+    const plan = planProducts(sales, legacyProducts, storeIndex, productIndex);
+    expect(plan.inserts).toEqual([
+      { comax_item_id: null, item_code: "WIN1", name: "של המקור שעבר" },
+      { comax_item_id: null, item_code: "BOTH", name: "שם מהשורה שעברה" },
+      { comax_item_id: 7777, item_code: null, name: "מה-SFTP" },
+    ]);
+    expect(plan.classification).toEqual({ matchedByCode: 0, matchedByInternalId: 0, createdFromSales: 1 });
+    expect(reasons(plan)).toEqual({ product_no_sales_unknown_space: 1 });
+  });
+});
+
+describe("אימות חודשי מול daily_sales (לעיון בלבד)", () => {
+  it("לכל חודש: המחזור שעבר, המדווח, ההפרש וההפרש באחוזים", () => {
+    const newByMonth = new Map([
+      ["2026-06", { revenue: 250.5 }],
+      ["2026-07", { revenue: 110 }],
+      ["2026-08", { revenue: 10.004 }],
+    ]);
+    const daily = [
+      { sale_date: "2026-06-10", total_revenue: "1000.00" },
+      { sale_date: "2026-06-11", total_revenue: "0.50" },
+      { sale_date: "2026-08-01", total_revenue: "NaN" },
+      { sale_date: "2026-08-02", total_revenue: "0" },
+      { sale_date: "2026-09-01", total_revenue: "700" },
+      { sale_date: "1899-12-30", total_revenue: "9" },
+      { sale_date: null, total_revenue: "9" },
+    ];
+    expect(monthlyVsReported(newByMonth, daily)).toEqual([
+      { month: "2026-06", new_revenue: 250.5, reported_revenue: 1000.5, diff: -750, diff_pct: -74.96 },
+      { month: "2026-07", new_revenue: 110, reported_revenue: null, diff: null, diff_pct: null },
+      { month: "2026-08", new_revenue: 10, reported_revenue: 0, diff: 10, diff_pct: null },
+      { month: "2026-09", new_revenue: 0, reported_revenue: 700, diff: -700, diff_pct: -100 },
+    ]);
   });
 });
 

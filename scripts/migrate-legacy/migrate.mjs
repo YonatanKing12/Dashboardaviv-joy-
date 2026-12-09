@@ -16,6 +16,7 @@ import { LEGACY_SQL, createLegacyReader } from "./legacy-sql.mjs";
 import {
   buildProductIndex,
   buildStoreIndex,
+  monthlyVsReported,
   planEmployees,
   planProducts,
   planReported,
@@ -23,7 +24,7 @@ import {
   planStores,
   summarizeTargetRows,
 } from "./mapping.mjs";
-import { fmtInt, fmtMoney, salesMonthlyTable, salesStoreTable } from "./report.mjs";
+import { fmtInt, fmtMoney, fmtPct, salesMonthlyTable, salesStoreTable } from "./report.mjs";
 
 const BATCH = 5000;
 
@@ -279,18 +280,15 @@ async function stageSales({ legacy, target, apply, virtual }) {
   const monthly = salesMonthlyTable(legacyMonthly, summary.byMonth, plan.skippedByMonth);
   const perStore = salesStoreTable(plan.legacyByStoreMonth, summary.byStoreMonth, storeIndex.names);
 
-  // 7.1 סעיף 3: אימות הסכום החודשי מול daily_sales של המסד הישן.
-  const reportedByMonth = new Map();
-  for (const d of dailySales) {
-    if (typeof d.sale_date !== "string" || d.sale_date < "2015-01-01") continue;
-    const month = d.sale_date.slice(0, 7);
-    reportedByMonth.set(month, (reportedByMonth.get(month) ?? 0) + Number(d.total_revenue ?? 0));
-  }
-  const crossRows = [...new Set([...summary.byMonth.keys(), ...reportedByMonth.keys()])].sort().map((month) => {
-    const moved = summary.byMonth.get(month)?.revenue ?? 0;
-    const reported = reportedByMonth.get(month);
-    return [month, fmtMoney(moved), reported === undefined ? "אין" : fmtMoney(reported), reported === undefined ? "" : fmtMoney(moved - reported)];
-  });
+  // 7.1 סעיפים 3 ו-5: אימות הסכום החודשי מול daily_sales של המסד הישן. לעיון בלבד.
+  const versusReported = monthlyVsReported(summary.byMonth, dailySales);
+  const crossRows = versusReported.map((m) => [
+    m.month,
+    fmtMoney(m.new_revenue),
+    m.reported_revenue === null ? "אין" : fmtMoney(m.reported_revenue),
+    m.diff === null ? "" : fmtMoney(m.diff),
+    m.diff_pct === null ? "" : fmtPct(m.diff_pct),
+  ]);
 
   const notes = [];
   if (plan.overlapDays > 0) {
@@ -311,6 +309,7 @@ async function stageSales({ legacy, target, apply, virtual }) {
       ["שורות מקור שעברו", fmtInt(plan.migratedSourceRows)],
       ["שורות מקור שדולגו", fmtInt(plan.skipped.total())],
       ["שורות מקור שסוכמו לתוך שורת יעד קיימת", fmtInt(plan.mergedRows)],
+      ["ימים עם יותר ממקור אחד (עבר מקור אחד לכל יום)", fmtInt(plan.daysMultiSource)],
       [apply ? "שורות 'legacy' במסד החדש עכשיו" : "שורות יעד שייכתבו", fmtInt(change.total)],
       ...(apply
         ? [
@@ -339,13 +338,25 @@ async function stageSales({ legacy, target, apply, virtual }) {
         rows: plan.bySource.map((s) => [s.source, fmtInt(s.rows), fmtInt(s.migrated), fmtInt(s.skipped)]),
       },
       {
-        title: "אימות מול daily_sales של המסד הישן (7.1 סעיף 3)",
+        title: "מקור אחד ליום (7.1 סעיף 5)",
+        note: "לכל מקור: בכמה ימים הוא המקור שעבר, ובכמה ימים הוא נדחה מפני מקור עדיף. המקורות בסדר העדיפות.",
+        headers: ["מקור", "ימים שבהם עבר", "ימים שבהם נדחה"],
+        rows: plan.sourceDays.map((s) => [s.source, fmtInt(s.days_won), fmtInt(s.days_lost)]),
+      },
+      {
+        title: "אימות מול daily_sales של המסד הישן (7.1 סעיפים 3 ו-5)",
         note: "המחזור שעבר לכל חודש מול סכום daily_sales לאותו חודש. לעיון: שני המקורות לא חייבים להיות זהים.",
-        headers: ["חודש", "מחזור שעבר", "daily_sales בישן", "הפרש"],
+        headers: ["חודש", "מחזור שעבר", "daily_sales בישן", "הפרש", "הפרש באחוזים"],
         rows: crossRows,
       },
     ],
     notes,
+    // אותם מפתחות ואותו מבנה של stages.sales בדוח של קובצי ה-SQL.
+    data: {
+      days_multi_source: plan.daysMultiSource,
+      source_days: plan.sourceDays,
+      monthly_vs_reported: versusReported,
+    },
   };
 }
 

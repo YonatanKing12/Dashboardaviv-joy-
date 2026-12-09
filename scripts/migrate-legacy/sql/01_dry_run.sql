@@ -87,6 +87,17 @@ create or replace function pg_temp.lm_is_date(v text) returns boolean language s
   select coalesce(v ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' and v >= '2015-01-01' collate "C", false)
 $lm$;
 
+-- SOURCE_PRIORITY + sourceRank() של mapping.mjs: סדר העדיפות בין המקורות (עמודת source) של
+-- item_daily_sales, לכלל "מקור אחד ליום" (DATA_MODEL 7.1 סעיף 5). הראשון ברשימה גובר; '' = SFTP.
+-- למה: אותו יום מכוסה לעיתים קרובות בכמה אצוות ייבוא, וכל אצווה היא העתק שלם של מכירות היום.
+-- נמדד על הנתונים האמיתיים: ב-130 ימים יש יותר ממקור אחד, ובלי הכלל יוני עד ספטמבר 2026 יוצאים
+-- בערך כפול מהמחזור המדווח (יוני: 15.56 מיליון במקום 7.74 מיליון). בחירה של מקור אחד ליום בסדר
+-- הזה בדיוק מביאה כל חודש מ-2025-01 עד 2026-08 לסטייה של עד 0.2% מהסכום היומי המדווח הישן.
+-- מקור שאינו ברשימה מקבל את המקום שאחרי האחרון; בין שניים כאלה מכריע שם המקור ב-collate "C".
+create or replace function pg_temp.lm_source_rank(src text) returns integer language sql immutable as $lm$
+  select coalesce(array_position(array['', 'komax-29sep2026', 'komax-6jun2026', 'komax-10627-2026-09-17'], src), 5)
+$lm$;
+
 -- Math.abs(diff) > tolerance(rows, unit) של report.mjs: עיגול לשורה יכול להזיז סכום בחצי יחידה
 -- אחרונה לכל שורה. ב-JavaScript כל השוואה מול NaN היא false; ב-Postgres NaN גדול מכל מספר.
 create or replace function pg_temp.lm_exceeds(diff double precision, n bigint, unit double precision) returns boolean
@@ -332,6 +343,8 @@ begin
   analyze pg_temp.lm_products;
 
   -- checkSaleRow: תאריך, מחסן לפי source בלבד (7.1 סעיף 1), ומספרים. seq הוא סדר השורות בטבלה.
+  -- מקור אחד ליום (planDaySources): win הוא המקור העדיף מבין המקורות של אותו יום, על השורות כמו
+  -- שהן, לפני זיהוי מחסן ומוצר. שורה ממקור אחר מדולגת מיד אחרי בדיקת התאריך.
   insert into pg_temp.lm_checked (seq, d, mon, space, src, store_id, reason, q, r, pkey, pint, pname)
   select y.seq, y.d,
          case when y.d ~ '^[0-9]{4}-[0-9]{2}' then substr(y.d, 1, 7) else '(בלי תאריך)' end,
@@ -347,6 +360,7 @@ begin
     select x.*, coalesce(si.id, sc.id) as store_id,
            case
              when not pg_temp.lm_is_date(x.d) then 'date_out_of_range'
+             when x.src <> x.win then 'superseded_by_better_source'
              when x.wh_null then 'no_store'
              when coalesce(si.id, sc.id) is null then
                case when x.space = 'internal' then 'unknown_store_internal' else 'unknown_store_code' end
@@ -358,6 +372,8 @@ begin
              s.warehouse_id is null as wh_null,
              pg_temp.lm_num(s.warehouse_id::text) as wh,
              pg_temp.lm_text(s.source::text) as src,
+             first_value(pg_temp.lm_text(s.source::text)) over (partition by s.sale_date order by
+               pg_temp.lm_source_rank(pg_temp.lm_text(s.source::text)), pg_temp.lm_text(s.source::text) collate "C") as win,
              case when pg_temp.lm_text(s.source::text) = '' then 'internal' else 'code' end as space,
              pg_temp.lm_text(s.product_comax_id::text) as pkey,
              pg_temp.lm_text(s.product_name::text) as pname,
@@ -459,7 +475,8 @@ begin
   -- ═════════ שלב sales: item_daily_sales → core.sales_daily, origin = 'legacy' (planSales) ═════════
   perform pg_temp.lm_resolve_products();
 
-  -- יום שכבר יש בו שורות שאינן 'legacy' שייך לצינור. אותו מפתח בשורת SFTP ובשורת komax: נשארת ה-SFTP.
+  -- יום שכבר יש בו שורות שאינן 'legacy' שייך לצינור. אותו מפתח בשורת SFTP ובשורת komax: נשארת ה-SFTP
+  -- (מאז הכלל של מקור אחד ליום זה לא קורה בפועל: ביום אחד יש מקור אחד; הכלל נשאר כרשת ביטחון).
   insert into pg_temp.lm_final (seq, d, mon, src, space, store_id, product_id, q, r, passed, reason)
   select b.seq, b.d, b.mon, b.src, b.space, b.store_id, b.product_id, b.q, b.r, b.reason is null,
          case
@@ -675,6 +692,38 @@ begin
            pg_temp.lm_num(s.qty::text) as qty
     from legacy_archive.daily_sales s
   ) x;
+
+  -- תוספת לדוח של שלב sales (7.1 סעיף 5), לעיון בלבד: ימים עם יותר ממקור אחד; לכל מקור בכמה ימים
+  -- עבר ובכמה נדחה; והמחזור שעבר לכל חודש מול סכום daily_sales הישן (monthlyVsReported).
+  v_sales := v_sales || jsonb_build_object(
+    'days_multi_source', (select count(*) from (select c.d from pg_temp.lm_checked c
+                                                where c.reason is distinct from 'date_out_of_range'
+                                                group by c.d having count(distinct c.src) > 1) m),
+    'source_days', coalesce((select jsonb_agg(jsonb_build_object('source', case when g.src = '' then '(ריק: SFTP)' else g.src end,
+                                                                  'days_won', g.won, 'days_lost', g.lost)
+                                              order by pg_temp.lm_source_rank(g.src), g.src collate "C")
+                             from (select t.src, count(*) filter (where not t.lost) as won, count(*) filter (where t.lost) as lost
+                                   from (select c.d, c.src, bool_and(c.reason is not distinct from 'superseded_by_better_source') as lost
+                                         from pg_temp.lm_checked c
+                                         where c.reason is distinct from 'date_out_of_range'
+                                         group by c.d, c.src) t
+                                   group by t.src) g), '[]'::jsonb),
+    'monthly_vs_reported', coalesce((select jsonb_agg(jsonb_build_object(
+                                               'month', w.mon, 'new_revenue', w.n_rev::numeric, 'reported_revenue', w.rep::numeric,
+                                               'diff', pg_temp.lm_round(w.n_rev - w.rep, 100)::numeric,
+                                               'diff_pct', case when w.rep <> 0
+                                                             then pg_temp.lm_round(pg_temp.lm_round(w.n_rev - w.rep, 100) / w.rep * 100, 100)::numeric end)
+                                             order by w.mon collate "C")
+                                     from (select u.mon, pg_temp.lm_round(coalesce(sum(u.n_rev), 0), 100) as n_rev,
+                                                  pg_temp.lm_round(sum(u.rep), 100) as rep
+                                           from (select substr(n.d, 1, 7) as mon, sum(n.revenue)::double precision as n_rev,
+                                                        null::double precision as rep
+                                                 from pg_temp.lm_new_sales n group by 1
+                                                 union all
+                                                 select substr(x.d, 1, 7), null, sum(x.rev order by x.seq)
+                                                 from pg_temp.lm_reported_src x
+                                                 where pg_temp.lm_is_date(x.d) and x.rev is not null group by 1) u
+                                           group by u.mon) w), '[]'::jsonb));
 
   -- שורה שמקורה SFTP (source מתחיל ב-"sftp:") עוברת בלי רווח; כל שורה אחרת עם הרווח שלה.
   insert into pg_temp.lm_reported_plan (sale_date, revenue, profit, qty, source_ref)

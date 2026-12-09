@@ -16,7 +16,7 @@
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { SKIP_REASONS } from "../mapping.mjs";
+import { SKIP_REASONS, SOURCE_PRIORITY } from "../mapping.mjs";
 import { runMigration } from "../migrate.mjs";
 import { LEGACY_EXTENSION, LEGACY_SCHEMA, TARGET_EXTENSION, TARGET_SEED } from "../pg-fixture.mjs";
 
@@ -75,6 +75,14 @@ describe("קובצי ה-SQL של ההעברה: מבנה", () => {
       for (const statement of codeOf(SQL[name]).split(";")) {
         if (/\b(delete\s+from|update)\s/.test(statement)) expect(statement, name).toMatch(/\bwhere\b/);
       }
+    }
+  });
+
+  it("סדר העדיפות בין המקורות (מקור אחד ליום) זהה ל-SOURCE_PRIORITY של mapping.mjs", () => {
+    const list = `array[${SOURCE_PRIORITY.map((source) => `'${source}'`).join(", ")}]`;
+    for (const name of ["01_dry_run.sql", "02_apply.sql"]) {
+      expect(SQL[name], name).toContain(`select coalesce(array_position(${list}, src), ${SOURCE_PRIORITY.length + 1})`);
+      expect(SQL[name], name).toContain("when x.src <> x.win then 'superseded_by_better_source'");
     }
   });
 
@@ -228,6 +236,10 @@ function nodeNumbers(report) {
       skipped_by_reason: skipsOf(report, "sales"),
       skipped_amounts_by_reason: Object.fromEntries(sales.skipped.map((s) => [s.reason, { qty: s.qty + 0, revenue: s.revenue + 0 }])),
       overlap_days: overlap ? num(overlap[1]) : 0,
+      // מקור אחד ליום (7.1 סעיף 5): Node מחזיק את שלושת אלה באותו מבנה של הדוח של ה-SQL.
+      days_multi_source: sales.data.days_multi_source,
+      source_days: sales.data.source_days,
+      monthly_vs_reported: sales.data.monthly_vs_reported,
       months_flagged: lineOf(report, "sales", "חודשים עם הפרש בין הישן לחדש"),
       months_unexplained: lineOf(report, "sales", "חודשים עם הפרש לא מוסבר"),
       store_months_with_diff: lineOf(report, "sales", "שורות מחסן × חודש עם הפרש (12 חודשים)"),
@@ -374,10 +386,13 @@ describe.skipIf(!PORT).each(SCENARIOS)("תרגום ה-SQL מול הכלי ב-Nod
     }
   });
 
-  it("הנתונים המומצאים מפעילים כל סיבת דילוג (חוץ מ-product_missing, שקיימת רק בהרצת שלב בודד)", () => {
+  // product_missing קיימת רק בהרצת שלב בודד. superseded_by_sftp_row נשארה בקוד כרשת ביטחון, אבל מאז
+  // הכלל של מקור אחד ליום (7.1 סעיף 5) אין יום עם שורות משני מרחבים, ולכן אין נתונים שמגיעים אליה.
+  it("הנתונים המומצאים מפעילים כל סיבת דילוג שאפשר להגיע אליה", () => {
     if (!extended) return;
+    const unreachable = ["product_missing", "superseded_by_sftp_row"];
     const seen = new Set(ALL.flatMap((stage) => Object.keys(skipsOf(node.apply, stage))));
-    expect([...seen].sort()).toEqual(Object.keys(SKIP_REASONS).filter((r) => r !== "product_missing").sort());
+    expect([...seen].sort()).toEqual(Object.keys(SKIP_REASONS).filter((r) => !unreachable.includes(r)).sort());
     expect(node.apply.refresh.error).toBeUndefined();
   });
 
@@ -407,6 +422,41 @@ describe.skipIf(!PORT).each(SCENARIOS)("תרגום ה-SQL מול הכלי ב-Nod
     expect(sqlApply.mode).toBe("apply");
     expectSameNumbers(sqlApply, nodeNumbers(node.apply));
     expect(sqlApply.refresh_since).toBe(node.apply.refresh.since);
+  });
+
+  it("מקור אחד ליום: מכל יום עברה אצווה אחת, יום שהאצווה העדיפה שלו נפסלה נשאר ריק, ומוצר של אצווה שנדחתה לא נוצר", async () => {
+    const s = sqlApply.stages.sales;
+    expect(s.skipped_by_reason.superseded_by_better_source).toBe(extended ? 11 : 9);
+    expect(s.skipped_by_reason.superseded_by_sftp_row).toBeUndefined();
+    expect(s.overlap_days).toBe(0);
+    expect(s.days_multi_source).toBe(extended ? 8 : 7);
+    expect(s.source_days.map((d) => d.source)).toEqual([
+      "(ריק: SFTP)", "komax-29sep2026", "komax-6jun2026", "komax-10627-2026-09-17", "Zbatch", "abatch", "komax-2jun2026",
+      ...(extended ? ["komax-other"] : []),
+    ]);
+    expect(s.source_days.find((d) => d.source === "komax-6jun2026")).toEqual({ source: "komax-6jun2026", days_won: 1, days_lost: 2 });
+    expect(s.source_days.find((d) => d.source === "abatch")).toEqual({ source: "abatch", days_won: 0, days_lost: 1 });
+    for (const m of s.monthly_vs_reported) {
+      expect(m.new_revenue, m.month).toBe(s.monthly.find((x) => x.month === m.month)?.new.revenue ?? 0);
+    }
+    expect(s.monthly_vs_reported.find((m) => m.month === "2026-03")).toEqual({ month: "2026-03", new_revenue: 373, reported_revenue: 220, diff: 153, diff_pct: 69.55 });
+    expect(s.monthly_vs_reported.find((m) => m.month === "2026-07")).toEqual({ month: "2026-07", new_revenue: 110, reported_revenue: null, diff: null, diff_pct: null });
+    for (const db of [a, b]) {
+      const march = await all(
+        db,
+        `select s.sale_date::text as d, st.comax_code as store, p.item_code as product, s.revenue::float8 as revenue
+         from core.sales_daily s join core.stores st on st.id = s.store_id join core.products p on p.id = s.product_id
+         where s.origin = 'legacy' and s.sale_date between '2026-03-01' and '2026-03-31' order by 1`,
+      );
+      expect(march).toEqual([
+        { d: "2026-03-02", store: 1, product: "A100", revenue: 100 },
+        { d: "2026-03-03", store: 1, product: "A100", revenue: 220 },
+        { d: "2026-03-04", store: 3, product: "B200", revenue: 21 },
+        { d: "2026-03-06", store: 1, product: "B200", revenue: 20 },
+        { d: "2026-03-07", store: 1, product: "B200", revenue: 12 },
+      ]);
+      expect(await all(db, "select count(*)::integer as n from core.products where item_code = 'LOSER1'")).toEqual([{ n: 0 }]);
+    }
   });
 
   it("02_apply: הדוח שאחרי הכתיבה שווה לדוח של ה-dry-run", () => {

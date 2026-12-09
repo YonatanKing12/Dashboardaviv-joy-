@@ -13,6 +13,10 @@ export function fmtMoney(n) {
   return round2(Number(n)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+export function fmtPct(n) {
+  return `${round2(Number(n)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+}
+
 export function fmtQty(n) {
   return round3(Number(n)).toLocaleString("en-US", { maximumFractionDigits: 3 });
 }

@@ -101,8 +101,8 @@ describe.skipIf(!PORT)("העברת ההיסטוריה מול Postgres", () => {
     expect(line(dryReport, "stores", "מחסנים שייווצרו")).toBe("1");
     expect(line(dryReport, "employees", "עובדים שייווצרו")).toBe("1");
     expect(line(dryReport, "products", "מוצרים שייווצרו")).toBe("2");
-    expect(line(dryReport, "sales", "שורות יעד שייכתבו")).toBe("5");
-    expect(line(dryReport, "reported", "שורות שייכתבו")).toBe("2");
+    expect(line(dryReport, "sales", "שורות יעד שייכתבו")).toBe("10");
+    expect(line(dryReport, "reported", "שורות שייכתבו")).toBe("3");
     expect(dryReport.refresh).toBeNull();
   });
 
@@ -116,26 +116,61 @@ describe.skipIf(!PORT)("העברת ההיסטוריה מול Postgres", () => {
        where s.origin = 'legacy' order by 1, 2`,
     );
     expect(sales).toEqual([
+      // מקור אחד ליום (7.1 סעיף 5): מכל יום במרץ עברה רק האצווה של המקור העדיף.
+      { d: "2026-03-02", store: 1, product: "A100", qty: 1, revenue: 100, cost: null, cost_kind: null, ingest_run_id: null }, // SFTP ולא komax
+      { d: "2026-03-03", store: 1, product: "A100", qty: 2, revenue: 220, cost: null, cost_kind: null, ingest_run_id: null }, // 29sep ולא 6jun / 10627
+      { d: "2026-03-04", store: 3, product: "B200", qty: 1, revenue: 21, cost: null, cost_kind: null, ingest_run_id: null }, // 6jun ולא 10627
+      // 2026-03-05: האצווה העדיפה כולה במחסן לא מזוהה. היום נשאר ריק ולא התמלא מהאצווה שנדחתה.
+      { d: "2026-03-06", store: 1, product: "B200", qty: 1, revenue: 20, cost: null, cost_kind: null, ingest_run_id: null }, // רשום ולא לא-רשום
+      { d: "2026-03-07", store: 1, product: "B200", qty: 1, revenue: 12, cost: null, cost_kind: null, ingest_run_id: null }, // Zbatch ולא abatch
       { d: "2026-06-10", store: 1, product: "A100", qty: 2, revenue: 200, cost: null, cost_kind: null, ingest_run_id: null },
       { d: "2026-06-11", store: 3, product: "ZZZ9", qty: 1, revenue: 50.5, cost: null, cost_kind: null, ingest_run_id: null },
       { d: "2026-07-01", store: 9, product: "A100", qty: 1, revenue: 110, cost: null, cost_kind: null, ingest_run_id: null },
-      // שורת ה-SFTP (מחסן פנימי 3 = קוד 1) נשארה; שורת ה-komax לאותו מפתח לא חוברה אליה.
+      // שורת ה-SFTP (מחסן פנימי 3 = קוד 1) נשארה; שורת ה-komax של אותו יום לא חוברה אליה.
       { d: "2026-09-20", store: 1, product: "A100", qty: 1, revenue: 100, cost: null, cost_kind: null, ingest_run_id: null },
       { d: "2026-09-21", store: 3, product: "5555", qty: -1, revenue: -30, cost: null, cost_kind: null, ingest_run_id: null },
     ]);
     expect(skips(applyReport, "sales")).toEqual({
-      unknown_store_code: 1,
+      unknown_store_code: 2,
       unknown_store_internal: 1,
       ambiguous_item_code: 1,
-      date_out_of_range: 1,
+      date_out_of_range: 2,
       day_owned_by_pipeline: 1,
       no_store: 1,
-      superseded_by_sftp_row: 1,
+      superseded_by_better_source: 9,
     });
-    expect(line(applyReport, "sales", "שורות במסד הישן")).toBe("12");
-    expect(line(applyReport, "sales", "שורות מקור שעברו")).toBe("5");
-    expect(line(applyReport, "sales", "נוספו בריצה הזו")).toBe("5");
+    expect(line(applyReport, "sales", "שורות במסד הישן")).toBe("27");
+    expect(line(applyReport, "sales", "שורות מקור שעברו")).toBe("10");
+    expect(line(applyReport, "sales", "נוספו בריצה הזו")).toBe("10");
     expect(line(applyReport, "sales", "חודשים עם הפרש לא מוסבר")).toBe("0");
+  });
+
+  it("מקור אחד ליום: הדוח סופר ימים עם כמה מקורות, ולכל מקור בכמה ימים עבר ובכמה נדחה", async () => {
+    const expected = {
+      days_multi_source: 7,
+      source_days: [
+        { source: "(ריק: SFTP)", days_won: 4, days_lost: 0 },
+        { source: "komax-29sep2026", days_won: 8, days_lost: 2 },
+        { source: "komax-6jun2026", days_won: 1, days_lost: 2 },
+        { source: "komax-10627-2026-09-17", days_won: 2, days_lost: 2 },
+        { source: "Zbatch", days_won: 1, days_lost: 0 },
+        { source: "abatch", days_won: 0, days_lost: 1 },
+        { source: "komax-2jun2026", days_won: 0, days_lost: 1 },
+      ],
+      monthly_vs_reported: [
+        { month: "2026-03", new_revenue: 373, reported_revenue: 220, diff: 153, diff_pct: 69.55 },
+        { month: "2026-06", new_revenue: 250.5, reported_revenue: 1000, diff: -749.5, diff_pct: -74.95 },
+        { month: "2026-07", new_revenue: 110, reported_revenue: null, diff: null, diff_pct: null },
+        { month: "2026-09", new_revenue: 70, reported_revenue: 500, diff: -430, diff_pct: -86 },
+        { month: "2026-10", new_revenue: 0, reported_revenue: 700, diff: -700, diff_pct: -100 },
+      ],
+    };
+    expect(dryReport.stages.find((s) => s.name === "sales").data).toEqual(expected);
+    expect(applyReport.stages.find((s) => s.name === "sales").data).toEqual(expected);
+    expect(line(applyReport, "sales", "ימים עם יותר ממקור אחד (עבר מקור אחד לכל יום)")).toBe("7");
+    // מוצר שרק האצווה שנדחתה צריכה לא נוצר.
+    expect((await one(newDb, "select count(*)::integer as n from core.products where item_code = 'LOSER1'")).n).toBe(0);
+    expect((await one(newDb, "select count(*)::integer as n from core.sales_daily where sale_date = '2026-03-05'")).n).toBe(0);
   });
 
   it("מוצרים: לפי item_code בלבד לשורת komax, לפי comax_item_id לשורת SFTP; קיימים לא שונו", async () => {
@@ -168,6 +203,7 @@ describe.skipIf(!PORT)("העברת ההיסטוריה מול Postgres", () => {
     expect(
       await all(newDb, "select sale_date::text as d, revenue::float8 as revenue, profit::float8 as profit, origin, source_ref from core.sales_day_reported order by 1"),
     ).toEqual([
+      { d: "2026-03-03", revenue: 220, profit: 60, origin: "legacy", source_ref: "excel-upload" },
       { d: "2026-06-10", revenue: 1000, profit: 300, origin: "legacy", source_ref: "excel-upload" },
       { d: "2026-09-20", revenue: 500, profit: null, origin: "legacy", source_ref: "sftp:comax-dailysales" },
       { d: "2026-10-05", revenue: 705, profit: 71, origin: "comax_report", source_ref: null },
@@ -183,7 +219,7 @@ describe.skipIf(!PORT)("העברת ההיסטוריה מול Postgres", () => {
 
   it("mart רוענן מהתאריך המוקדם ביותר, וההיסטוריה נראית בסיכום החודשי", async () => {
     expect(applyReport.refresh.error).toBeUndefined();
-    expect(applyReport.refresh.since).toBe("2026-06-10");
+    expect(applyReport.refresh.since).toBe("2026-03-02");
     expect(applyReport.refresh.steps.map((s) => s.step)).toContain("sales");
     const june = await one(newDb, "select revenue::float8 as revenue, gross_profit::float8 as profit from mart.sales_monthly_network where month = '2026-06-01'");
     // 10/6 מדוח קומקס (1000, רווח 300); 11/6 מסכום השורות (50.5, בלי עלות ולכן בלי רווח).
@@ -195,6 +231,8 @@ describe.skipIf(!PORT)("העברת ההיסטוריה מול Postgres", () => {
     const text = renderReport(applyReport);
     expect(text).toContain("לפי חודש: המסד הישן מול החדש");
     expect(text).toContain("לפי מחסן, 12 החודשים האחרונים");
+    expect(text).toContain("מקור אחד ליום (7.1 סעיף 5)");
+    expect(text).toContain("69.55%");
     expect(text).toContain("אונליין ישן");
     expect(text).toContain("komax-10627-2026-09-17");
     expect(text).toContain("≠ דילוגים");
@@ -219,7 +257,7 @@ describe.skipIf(!PORT)("העברת ההיסטוריה מול Postgres", () => {
     expect(line(again, "stores", "מחסנים שנוצרו")).toBe("0");
     expect(line(again, "employees", "עובדים שנוצרו")).toBe("0");
     expect(line(again, "products", "מוצרים שנוצרו")).toBe("0");
-    expect(line(again, "sales", "שורות 'legacy' במסד החדש עכשיו")).toBe("5");
+    expect(line(again, "sales", "שורות 'legacy' במסד החדש עכשיו")).toBe("10");
   });
 
   it("ריצה חוזרת מחליפה רק שורות 'legacy': יום שהצינור לקח לעצמו יוצא, ושורה שתוקנה מתעדכנת", async () => {

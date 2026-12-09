@@ -30,6 +30,7 @@ export const SKIP_REASONS = {
   ambiguous_item_code: "כמה מוצרים בקומקס עם אותו קוד מוצג; אי אפשר לדעת למי השורה שייכת",
   product_missing: "המוצר עוד לא נוצר (להריץ קודם את שלב products)",
   bad_number: "כמות או סכום שאינם מספר, או גדולים מהטווח של העמודה",
+  superseded_by_better_source: "לאותו יום יש אצווה ממקור עדיף; עוברת רק אצווה אחת ליום (7.1 סעיף 5)",
   superseded_by_sftp_row: "אותו יום, מחסן ומוצר קיימים גם בשורת SFTP; נשארה שורת ה-SFTP",
   day_owned_by_pipeline: "ליום הזה כבר יש מכירות מהצינור החדש; היום שייך לצינור",
   // סיכום יומי
@@ -161,6 +162,86 @@ export function resolveProduct(space, rawId, productIndex) {
   return entry.legacy === null ? { missing: true } : { id: entry.legacy };
 }
 
+// ───────────────────────── מקור אחד ליום (7.1 סעיף 5) ─────────────────────────
+
+/**
+ * סדר העדיפות בין המקורות (עמודת source) של item_daily_sales. הראשון ברשימה גובר. "" = SFTP.
+ *
+ * למה: במסד הישן אותו יום מכוסה לעיתים קרובות בכמה אצוות ייבוא, וכל אצווה היא העתק שלם של
+ * מכירות היום. העברה של כולן סופרת את אותן מכירות פעמיים. נמדד על הנתונים האמיתיים:
+ *   - ב-130 ימים יש יותר ממקור אחד; בלי הכלל יוני עד ספטמבר 2026 יוצאים בערך כפול מהמחזור
+ *     המדווח של הרשת (יוני: 15.56 מיליון במקום 7.74 מיליון).
+ *   - בחירה של מקור אחד בלבד לכל יום, בסדר הזה בדיוק, מביאה כל חודש מ-2025-01 עד 2026-08
+ *     לסטייה של עד 0.2% מהסכום היומי המדווח הישן (daily_sales).
+ * מקור שאינו ברשימה מדורג אחרי כל הרשומים; בין שניים כאלה מכריע שם המקור בסדר בתים (כמו
+ * collate "C" ב-Postgres), כדי שהתוצאה תהיה זהה בכל ריצה ובשני המימושים.
+ * אותה רשימה בדיוק נמצאת ב-sql/01_dry_run.sql וב-sql/02_apply.sql (pg_temp.lm_source_rank).
+ */
+export const SOURCE_PRIORITY = ["", "komax-29sep2026", "komax-6jun2026", "komax-10627-2026-09-17"];
+
+const utf8 = new TextEncoder();
+
+/** השוואת מחרוזות לפי הבתים של UTF-8: אותו סדר של collate "C" ב-Postgres. */
+export function compareBytes(a, b) {
+  const x = utf8.encode(a);
+  const y = utf8.encode(b);
+  const n = Math.min(x.length, y.length);
+  for (let i = 0; i < n; i += 1) if (x[i] !== y[i]) return x[i] - y[i];
+  return x.length - y.length;
+}
+
+/** המקום של מקור בסדר העדיפות. מקור שאינו ברשימה מקבל את המקום שאחרי האחרון. */
+export function sourceRank(source) {
+  const index = SOURCE_PRIORITY.indexOf(text(source));
+  return index === -1 ? SOURCE_PRIORITY.length : index;
+}
+
+/** שלילי כש-a עדיף על b. */
+export function compareSources(a, b) {
+  return sourceRank(a) - sourceRank(b) || compareBytes(text(a), text(b));
+}
+
+export function sourceLabel(source) {
+  return text(source) === "" ? "(ריק: SFTP)" : text(source);
+}
+
+/**
+ * לכל יום עם תאריך תקין: המקור העדיף מבין המקורות שיש להם שורות באותו יום.
+ * ההכרעה נעשית על השורות כמו שהן, לפני זיהוי מחסן ומוצר: יום לא מתמלא מאצווה פחות טובה רק
+ * כי שורות של האצווה הטובה דולגו מסיבה אחרת.
+ * מחזיר { winners: Map תאריך → מקור, daysMultiSource, sourceDays: [{source, days_won, days_lost}] }.
+ */
+export function planDaySources(salesRows) {
+  const byDay = new Map(); // תאריך → Set של מקורות
+  for (const row of salesRows) {
+    if (!isMigratableDate(row.sale_date)) continue;
+    let sources = byDay.get(row.sale_date);
+    if (!sources) {
+      sources = new Set();
+      byDay.set(row.sale_date, sources);
+    }
+    sources.add(text(row.source));
+  }
+  const winners = new Map();
+  const tally = new Map(); // מקור → { won, lost }
+  let daysMultiSource = 0;
+  for (const [day, sources] of byDay) {
+    const ordered = [...sources].sort(compareSources);
+    winners.set(day, ordered[0]);
+    if (ordered.length > 1) daysMultiSource += 1;
+    ordered.forEach((source, i) => {
+      const entry = tally.get(source) ?? { won: 0, lost: 0 };
+      if (i === 0) entry.won += 1;
+      else entry.lost += 1;
+      tally.set(source, entry);
+    });
+  }
+  const sourceDays = [...tally.keys()]
+    .sort(compareSources)
+    .map((source) => ({ source: sourceLabel(source), days_won: tally.get(source).won, days_lost: tally.get(source).lost }));
+  return { winners, daysMultiSource, sourceDays };
+}
+
 // ───────────────────────── מחסנים (7.2: warehouses_config → core.stores) ─────────────────────────
 
 /**
@@ -244,14 +325,19 @@ const MAX_QTY = 1e11; // numeric(14,3)
 const MAX_REVENUE = 1e12; // numeric(14,2)
 
 /**
- * בדיקות שאינן תלויות במוצר: תאריך, מחסן ומספרים.
+ * בדיקות שאינן תלויות במוצר: תאריך, מקור אחד ליום, מחסן ומספרים.
+ * dayWinners (רשות): ה-winners של planDaySources. כשהוא ניתן, שורה שהמקור שלה אינו המקור
+ * שנבחר ליום שלה מדולגת, מיד אחרי בדיקת התאריך ולפני כל בדיקה אחרת.
  * מחזיר { ok: { date, space, storeId, qty, revenue } } או { skip, qty, revenue }.
  */
-export function checkSaleRow(row, storeIndex) {
+export function checkSaleRow(row, storeIndex, dayWinners) {
   const qty = toNumber(row.qty);
   const revenue = toNumber(row.total_amount);
   const amounts = { qty: qty ?? 0, revenue: revenue ?? 0 };
   if (!isMigratableDate(row.sale_date)) return { skip: "date_out_of_range", ...amounts };
+  if (dayWinners && dayWinners.get(row.sale_date) !== text(row.source)) {
+    return { skip: "superseded_by_better_source", ...amounts };
+  }
   const space = sourceSpace(row.source);
   if (row.warehouse_id === null || row.warehouse_id === undefined) return { skip: "no_store", ...amounts };
   const storeId = resolveStore(space, row.warehouse_id, storeIndex);
@@ -274,7 +360,8 @@ export function checkSaleRow(row, storeIndex) {
  *   שורת komax-* שהקוד שלה אינו ב-Prt  → מוצר לפי item_code בלבד (7.2, "9,816 שורות").
  *   שורת SFTP שהמזהה הפנימי שלה אינו ב-Prt → מוצר לפי comax_item_id, באותו מפתח שהצינור
  *                                          כותב, כך ש-Prt.txt ישלים אותו ולא ייצור כפיל.
- * שורות שנפסלו (תאריך, מחסן, מספרים) לא יוצרות מוצר: כך הזבל של 7.1 סעיף 3 לא נכנס לקטלוג.
+ * שורות שנפסלו (תאריך, מקור שנדחה ליום שלו, מחסן, מספרים) לא יוצרות מוצר: כך הזבל של 7.1
+ * סעיף 3 לא נכנס לקטלוג, ומוצר שרק אצווה שנדחתה צריכה אותו לא נוצר (7.1 סעיף 5).
  * רק זהות עוברת (קוד ושם). השם: מהשורה האחרונה במכירות, אחריו מ-products הישנה, אחריו הקוד עצמו.
  *
  * מוחזר גם סיווג של שורות products הישנה, לדוח.
@@ -286,9 +373,10 @@ export function planProducts(salesRows, legacyProducts, storeIndex, productIndex
     if (key !== "" && text(p.name) !== "" && !legacyNames.has(key)) legacyNames.set(key, text(p.name));
   }
 
+  const { winners } = planDaySources(salesRows);
   const wanted = new Map(); // `${space}|${key}` → { space, key, name, lastDate }
   for (const row of salesRows) {
-    const checked = checkSaleRow(row, storeIndex);
+    const checked = checkSaleRow(row, storeIndex, winners);
     if (!checked.ok) continue;
     const { space } = checked.ok;
     const resolved = resolveProduct(space, row.product_comax_id, productIndex);
@@ -349,9 +437,14 @@ function addTo(map, key, qty, revenue, rows = 1) {
  * ctx.pipelineDays: ימים שכבר יש בהם שורות שאינן 'legacy' במסד החדש. הצינור מחליף יום
  * שלם, ולכן יום כזה שייך לו ושום שורה ישנה לא נכנסת אליו.
  *
+ * מקור אחד ליום (7.1 סעיף 5): מכל יום עוברות רק השורות של המקור העדיף לפי SOURCE_PRIORITY;
+ * השאר מדולגות כ-superseded_by_better_source, מיד אחרי בדיקת התאריך.
+ *
  * שתי שורות ישנות שמגיעות לאותו מפתח (יום, מחסן, מוצר):
  *   מאותו מרחב  → מסוכמות (כמו בצינור).
  *   SFTP ו-komax → נשארת שורת ה-SFTP בלבד. חיבור שלהן היה סופר את אותה מכירה פעמיים.
+ *                  מאז הכלל של מקור אחד ליום זה לא קורה בפועל (ביום אחד יש מקור אחד, ולכן
+ *                  מרחב אחד); הכלל נשאר כרשת ביטחון.
  */
 export function planSales(salesRows, ctx) {
   const skipped = createSkipCounter();
@@ -361,8 +454,10 @@ export function planSales(salesRows, ctx) {
   const agg = new Map(); // key → { date, storeId, productId, internal: {qty,revenue,rows}|null, code: ... }
   const daysBySpace = { internal: new Set(), code: new Set() };
 
+  const daySources = planDaySources(salesRows);
+
   const sourceEntry = (source) => {
-    const label = text(source) === "" ? "(ריק: SFTP)" : text(source);
+    const label = sourceLabel(source);
     let entry = bySource.get(label);
     if (!entry) {
       entry = { source: label, rows: 0, migrated: 0, skipped: 0 };
@@ -379,7 +474,7 @@ export function planSales(salesRows, ctx) {
   for (const row of salesRows) {
     const src = sourceEntry(row.source);
     src.rows += 1;
-    const checked = checkSaleRow(row, ctx.storeIndex);
+    const checked = checkSaleRow(row, ctx.storeIndex, daySources.winners);
     const storeLabel = checked.ok ? checked.ok.storeId : "unknown";
     addTo(
       legacyByStoreMonth,
@@ -442,6 +537,8 @@ export function planSales(salesRows, ctx) {
     migratedSourceRows: salesRows.length - skipped.total(),
     mergedRows,
     overlapDays,
+    daysMultiSource: daySources.daysMultiSource,
+    sourceDays: daySources.sourceDays,
     skipped,
     skippedByMonth,
     legacyByStoreMonth,
@@ -459,6 +556,35 @@ export function summarizeTargetRows(rows) {
     addTo(byStoreMonth, `${r.store_id}|${month}`, r.qty, r.revenue);
   }
   return { byMonth, byStoreMonth };
+}
+
+/**
+ * המחזור שעבר לכל חודש מול סכום daily_sales של המסד הישן לאותו חודש. לעיון בלבד: לא משפיע
+ * על מה שנכתב. newByMonth: Map חודש → { revenue }. dailyRows: שורות daily_sales הישנה.
+ * שורה עם תאריך לא תקין או מחזור שאינו מספר לא נספרת. reported_revenue הוא null כשאין לחודש
+ * אף שורה כזו. diff = new_revenue - reported_revenue; diff_pct באחוזים מהמדווח.
+ */
+export function monthlyVsReported(newByMonth, dailyRows) {
+  const reported = new Map();
+  for (const d of dailyRows) {
+    const revenue = toNumber(d.total_revenue);
+    if (!isMigratableDate(d.sale_date) || revenue === null) continue;
+    const month = monthOf(d.sale_date);
+    reported.set(month, (reported.get(month) ?? 0) + revenue);
+  }
+  return [...new Set([...newByMonth.keys(), ...reported.keys()])].sort(compareBytes).map((month) => {
+    const newRevenue = round2(newByMonth.get(month)?.revenue ?? 0) + 0;
+    if (!reported.has(month)) return { month, new_revenue: newRevenue, reported_revenue: null, diff: null, diff_pct: null };
+    const reportedRevenue = round2(reported.get(month)) + 0;
+    const diff = round2(newRevenue - reportedRevenue) + 0;
+    return {
+      month,
+      new_revenue: newRevenue,
+      reported_revenue: reportedRevenue,
+      diff,
+      diff_pct: reportedRevenue === 0 ? null : round2((diff / reportedRevenue) * 100) + 0,
+    };
+  });
 }
 
 // ───────────────────────── סיכום יומי (7.2: daily_sales → core.sales_day_reported) ─────────────────────────
