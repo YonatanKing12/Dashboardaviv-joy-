@@ -5,7 +5,7 @@
  *   · "היום" הוא היום בישראל (כמו app.today() במסד). הוא נקבע פעם אחת בשרת
  *     ומועבר לכל חישוב; אף פונקציה כאן לא קוראת לשעון בעצמה.
  *   · שבוע מתחיל ביום ראשון.
- *   · תאריך בקובץ של קומקס או של ספק הוא יום/חודש/שנה.
+ *   · תאריך בקובץ של קומקס הוא יום/חודש/שנה.
  */
 
 export type IsoDate = string;
@@ -48,10 +48,6 @@ export function weekStart(date: IsoDate): IsoDate {
 /** 0 = ראשון ... 6 = שבת. */
 export function weekday(date: IsoDate): number {
   return new Date(toUtc(date)).getUTCDay();
-}
-
-export function monthKey(date: IsoDate): string {
-  return date.slice(0, 7);
 }
 
 /**

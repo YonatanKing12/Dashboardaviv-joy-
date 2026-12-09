@@ -1,12 +1,8 @@
-import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 import { requireModule } from "@/lib/auth";
-import { OverviewScreen } from "@/modules/finance/components/overview";
-import { getFinanceOverview } from "@/modules/finance/queries";
 
-export const metadata: Metadata = { title: "כספים" };
-
+/** הנהלת החשבונות הוקפאה (9.12.2026). כספים הוא שיקים ותזרים, והכניסה היא למסך השיקים. */
 export default async function FinancePage() {
   await requireModule("finance");
-  const data = await getFinanceOverview();
-  return <OverviewScreen data={data} base="/finance" />;
+  redirect("/finance/checks");
 }

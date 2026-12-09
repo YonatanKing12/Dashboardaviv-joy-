@@ -1,5 +1,5 @@
 /**
- * קובץ xlsx עובר דרך lib/excel לאותה טבלת טקסט שהמפענחים של המודול קוראים.
+ * קובץ xlsx עובר דרך lib/excel לאותה טבלת טקסט שמפענח השיקים קורא.
  * הבדיקה כאן מוודאת את החיבור: גיליון אקסל נותן אותן שורות כמו קובץ CSV.
  */
 import ExcelJS from "exceljs";
@@ -9,7 +9,6 @@ vi.mock("server-only", () => ({}));
 
 import { xlsxBytesToTableText } from "@/lib/excel";
 import { parseChecksFile } from "./domain/checks-file";
-import { parseStatementFile } from "./domain/statement-file";
 import { textToTable } from "./domain/table-text";
 
 async function sheetBytes(rows: unknown[][]): Promise<Uint8Array> {
@@ -49,15 +48,6 @@ describe("ייבוא xlsx בכספים", () => {
     );
     expect(fromXlsx.blocker).toBeFalsy();
     expect(fromXlsx.rows.length).toBe(2);
-    expect(fromXlsx).toEqual(fromCsv);
-  });
-
-  it("כרטסת ספק באקסל מפוענחת כמו אותה כרטסת ב-CSV", async () => {
-    const header = ["תאריך", "אסמכתא", "פרטים", "חובה", "זכות"];
-    const fromXlsx = parseStatementFile(
-      await tableText([header, [new Date(Date.UTC(2026, 10, 3)), 5512, "חשבונית", 1500.25, null], [new Date(Date.UTC(2026, 10, 20)), 77, "תשלום", null, 1500.25]]),
-    );
-    const fromCsv = parseStatementFile([header.join(","), "03/11/2026,5512,חשבונית,1500.25,", "20/11/2026,77,תשלום,,1500.25"].join("\n"));
     expect(fromXlsx).toEqual(fromCsv);
   });
 });

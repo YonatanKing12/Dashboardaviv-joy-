@@ -489,7 +489,7 @@
 - מצפן: `mart.sales_daily_network`, `mart.sales_monthly_network`, `mart.sales_daily_store`. צפי לסוף חודש: `revenue` חלקי מספר ימי הלוח עד `last_data_date`.
 - מחסנים: `mart.product_store_overview` + `app.item_minmax` + `app.store_minmax_defaults`.
 - רכש: `mart.product_overview` + `app.settings` (`procurement.*`) + `app.supplier_offers` + `app.product_settings`.
-- כספים: `app.supplier_ledger` לכרטסת, `app.supplier_balance_components` למרכיבי היתרה, `app.checks_effective` לשיקים. ייבוא שיקים רק דרך `rpc('replace_imported_checks', ...)`: זו הדרך היחידה לקבל מחיקה והכנסה בטרנזקציה אחת.
+- כספים: `app.checks_effective` לשיקים. `app.supplier_ledger` ו-`app.supplier_balance_components` נשארו במסד, אבל אף מסך לא קורא מהם מאז שהנהלת החשבונות הוקפאה ב-9.12.2026. ייבוא שיקים רק דרך `rpc('replace_imported_checks', ...)`: זו הדרך היחידה לקבל מחיקה והכנסה בטרנזקציה אחת.
 - כל כתיבה ליותר מטבלה אחת עוברת בפונקציה מסעיף 2.5, ולא ברצף קריאות מהשרת: שמירת דוח העברות, הגדרות הקליטות, העלאת מלאי סלקום, ושלוש פעולות השכר (פתיחת תקופה, שמירת כלל, סגירת תקופה). שלוש פעולות השכר וייבוא השיקים רושמות ביומן בעצמן.
 - סלקום, סיכומים: `app.cellcom_yearly`, `app.cellcom_monthly_by_agent`, `app.cellcom_sales_since_snapshot`. לא מושכים שורות מכירה כדי לסכם בקוד: PostgREST חותך ב-1,000 שורות.
 - מסך ההגדרות: `rpc('list_auth_accounts')` לחשבונות שממתינים לגישה, `mart.ingest_runs_recent` לריצות האחרונות.

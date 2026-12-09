@@ -1,5 +1,4 @@
 import Link from "next/link";
-import type { ReactNode } from "react";
 import { cx } from "@/lib/cx";
 import { formatDate, formatNumber } from "@/lib/format";
 import { LinkTabs } from "@/ui";
@@ -25,15 +24,14 @@ export function DateRange({ from, to }: { from: string; to: string }) {
   );
 }
 
-export type FinanceTab = "overview" | "checks" | "flow";
+export type FinanceTab = "checks" | "flow";
 
 const TABS: Array<{ id: FinanceTab; label: string; path: string }> = [
-  { id: "overview", label: "ספקים", path: "" },
   { id: "checks", label: "שיקים", path: "/checks" },
   { id: "flow", label: "תזרים", path: "/flow" },
 ];
 
-/** הניווט הפנימי של כספים. שלושה מסכים, לא יותר. */
+/** הניווט הפנימי של כספים: שיקים ותזרים. */
 export function FinanceNav({ base, current }: { base: string; current: FinanceTab }) {
   return (
     <LinkTabs
@@ -61,18 +59,5 @@ export function ViewLinks({ label, items }: { label: string; items: Array<{ href
         </Link>
       ))}
     </nav>
-  );
-}
-
-/** שורה ברשימה: כותרת ושורת משנה מימין, סכום משמאל. בלי מסגרת; קו דק בין שורות. */
-export function Row({ title, sub, end, className }: { title: ReactNode; sub?: ReactNode; end: ReactNode; className?: string }) {
-  return (
-    <div className={cx("flex min-h-touch items-center justify-between gap-4 py-3", className)}>
-      <div className="min-w-0">
-        <div className="break-words font-medium text-ink">{title}</div>
-        {sub ? <div className="mt-0.5 text-sm text-ink-muted">{sub}</div> : null}
-      </div>
-      <div className="shrink-0 text-end">{end}</div>
-    </div>
   );
 }

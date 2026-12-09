@@ -12,7 +12,3 @@ export function viewParam<T extends string>(search: Search, allowed: readonly T[
   const value = first(search.view);
   return allowed.includes(value as T) ? (value as T) : fallback;
 }
-
-export function idParam(value: string): number | null {
-  return /^\d{1,9}$/.test(value) ? Number(value) : null;
-}

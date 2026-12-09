@@ -93,9 +93,9 @@ describe("מפת ההרשאות", () => {
   });
 
   it("תת-נתיב שייך למודול שלו ויורש את ההרשאה", () => {
-    expect(moduleForPath("/finance/suppliers/12")?.key).toBe("finance");
-    expect(canAccessPath("manager", "/finance/suppliers/12")).toBe(false);
-    expect(canAccessPath("owner", "/finance/suppliers/12")).toBe(true);
+    expect(moduleForPath("/finance/checks/import")?.key).toBe("finance");
+    expect(canAccessPath("manager", "/finance/checks/import")).toBe(false);
+    expect(canAccessPath("owner", "/finance/checks/import")).toBe(true);
   });
 
   it("נתיב שרק מתחיל באותן אותיות אינו המודול", () => {

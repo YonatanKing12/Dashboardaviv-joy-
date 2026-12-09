@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCheckFlow, checkState, groupByWeek, summarizeUpcoming, type FlowCheck } from "./check-flow";
+import { buildCheckFlow, checkState, groupByWeek, type FlowCheck } from "./check-flow";
 
 const TODAY = "2026-12-09";
 const check = (id: string, dueDate: string, amount: number, direction: FlowCheck["direction"] = "outgoing"): FlowCheck => ({ id, dueDate, amount, direction });
@@ -15,29 +15,6 @@ describe("checkState", () => {
     expect(checkState("cleared", "2027-03-01", TODAY)).toBe("paid");
     expect(checkState("canceled", "2027-03-01", TODAY)).toBe("canceled");
     expect(checkState("pending_approval", "2027-03-01", TODAY)).toBe("awaiting_approval");
-  });
-});
-
-describe("summarizeUpcoming", () => {
-  const checks = [
-    check("a", "2026-12-09", 1000),
-    check("b", "2026-12-15", 2000),
-    check("c", "2026-12-16", 4000),
-    check("d", "2027-01-07", 8000),
-    check("e", "2027-01-08", 16000),
-    check("f", "2026-12-10", 99999, "incoming"),
-  ];
-  it("השבוע = היום ועוד שישה ימים", () => {
-    expect(summarizeUpcoming(checks, TODAY).week).toEqual({ total: 3000, count: 2 });
-  });
-  it("שלושים ימים = היום ועוד 29, בלי שיקים נכנסים", () => {
-    expect(summarizeUpcoming(checks, TODAY).month).toEqual({ total: 15000, count: 4 });
-  });
-  it("בלי שיקים: אפסים ואין תאריך קרוב", () => {
-    expect(summarizeUpcoming([], TODAY)).toEqual({ week: { total: 0, count: 0 }, month: { total: 0, count: 0 }, nextDueDate: null });
-  });
-  it("מחזיר את יום הפירעון הקרוב", () => {
-    expect(summarizeUpcoming([check("x", "2026-12-20", 5), check("y", "2026-12-12", 5)], TODAY).nextDueDate).toBe("2026-12-12");
   });
 });
 

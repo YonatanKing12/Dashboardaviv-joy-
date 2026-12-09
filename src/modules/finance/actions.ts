@@ -20,12 +20,10 @@ import { createServerSupabase } from "@/lib/supabase/server";
 import { MAX_CHECK_AMOUNT, parseChecksFile } from "./domain/checks-file";
 import { importSummary, planCheckImport, type CheckImportPlan, type ExistingCheck, type LinkedCheckRow } from "./domain/check-import-plan";
 import { isIsoDate, todayInIsrael } from "./domain/dates";
-import { parseFileAmount, sumAmounts } from "./domain/money";
-import { reconcile } from "./domain/reconcile";
-import { parseStatementFile } from "./domain/statement-file";
+import { parseFileAmount } from "./domain/money";
 import { buildSupplierIndex, linkSupplier } from "./domain/supplier-match";
-import { getCheckImportContext, getOurSideForReconciliation } from "./queries";
-import type { ActionResult, CheckImportPreview, ImportPreviewResult, ImportPreviewRow, ReconciliationResult } from "./types";
+import { getCheckImportContext } from "./queries";
+import type { ActionResult, CheckImportPreview, ImportPreviewResult, ImportPreviewRow } from "./types";
 
 const GENERIC = "הפעולה לא הצליחה. נסה שוב, ואם זה חוזר פנה למי שמתחזק את המערכת.";
 const MAX_FILE_CHARS = 3_000_000;
@@ -55,105 +53,6 @@ function failure(context: string, error: unknown): { ok: false; message: string 
 
 function refresh(): void {
   revalidatePath("/finance", "layout");
-}
-
-// ───────────────────────── תנועות ידניות בכרטסת ─────────────────────────
-
-/**
- * סוגי התנועה שהמשתמש בוחר. כל אחד נשמר כ-entry_type בשמו (הגירה 0022).
- * "כרטיס אשראי" ו"זיכוי" תמיד בצד הזכות, כלומר מקטינים את החוב; המסד דוחה אותם בצד
- * החובה. רק יתרת פתיחה יכולה להגדיל את החוב. התיאור חובה בטבלה, ולכן כשאין הערה
- * הוא שם הסוג.
- */
-const ENTRY_LABELS = {
-  bank_transfer: "העברה בנקאית",
-  cash: "מזומן",
-  credit_card: "כרטיס אשראי",
-  credit_note: "זיכוי",
-  opening_balance: "יתרת פתיחה",
-} as const;
-
-const ledgerEntrySchema = z.object({
-  supplierId,
-  kind: z.enum(["bank_transfer", "cash", "credit_card", "credit_note", "opening_balance"]),
-  /** רק ביתרת פתיחה: מי חייב למי. בשאר הסוגים התנועה תמיד מקטינה את החוב. */
-  weOwe: z.boolean(),
-  amount,
-  date: isoDate,
-  note: shortText,
-  ref: shortText,
-});
-
-export async function addLedgerEntry(input: unknown): Promise<ActionResult> {
-  await requireModule("finance");
-  const parsed = ledgerEntrySchema.safeParse(input);
-  if (!parsed.success) return invalid(parsed.error);
-  const data = parsed.data;
-  const label = ENTRY_LABELS[data.kind];
-  const increasesDebt = data.kind === "opening_balance" && data.weOwe;
-
-  try {
-    const supabase = await createServerSupabase();
-    const { data: row, error } = await supabase
-      .schema("app")
-      .from("supplier_ledger_entries")
-      .insert({
-        supplier_id: data.supplierId,
-        entry_date: data.date,
-        entry_type: data.kind,
-        debit: increasesDebt ? data.amount : 0,
-        credit: increasesDebt ? 0 : data.amount,
-        description: data.note ? `${label}: ${data.note}` : label,
-        document_ref: data.ref || null,
-      })
-      .select("id")
-      .single();
-    // 23514: אילוץ בטבלה, למשל זיכוי או כרטיס אשראי שנשלחו בצד החובה.
-    if (error?.code === "23514") return { ok: false, message: "התנועה לא נשמרה: הסוג והסכום לא מתאימים זה לזה. בדוק את הפרטים ונסה שוב." };
-    if (error) return failure("addLedgerEntry", error);
-    await writeAudit(supabase, {
-      action: "ledger_entry.create",
-      entity: "app.supplier_ledger_entries",
-      entityId: String(row.id),
-      summary: `תנועה ידנית בכרטסת ספק: ${label}`,
-      meta: { supplier_id: data.supplierId, entry_type: data.kind, amount: data.amount, side: increasesDebt ? "debit" : "credit" },
-    });
-    refresh();
-    return { ok: true };
-  } catch (error) {
-    return failure("addLedgerEntry", error);
-  }
-}
-
-export async function deleteLedgerEntry(input: unknown): Promise<ActionResult> {
-  await requireModule("finance");
-  const parsed = z.object({ id, supplierId }).safeParse(input);
-  if (!parsed.success) return invalid(parsed.error);
-
-  try {
-    const supabase = await createServerSupabase();
-    const { data: rows, error } = await supabase
-      .schema("app")
-      .from("supplier_ledger_entries")
-      .delete()
-      .eq("id", parsed.data.id)
-      .eq("supplier_id", parsed.data.supplierId)
-      .select("id, debit, credit");
-    if (error) return failure("deleteLedgerEntry", error);
-    const row = rows?.[0];
-    if (!row) return { ok: false, message: "התנועה כבר לא קיימת." };
-    await writeAudit(supabase, {
-      action: "ledger_entry.delete",
-      entity: "app.supplier_ledger_entries",
-      entityId: parsed.data.id,
-      summary: "תנועה ידנית נמחקה מכרטסת ספק",
-      meta: { supplier_id: parsed.data.supplierId, debit: Number(row.debit), credit: Number(row.credit) },
-    });
-    refresh();
-    return { ok: true };
-  } catch (error) {
-    return failure("deleteLedgerEntry", error);
-  }
 }
 
 // ───────────────────────── שיקים ─────────────────────────
@@ -359,7 +258,7 @@ async function prepareImport(fileName: string, text: string): Promise<PreparedIm
 }
 
 /**
- * קובץ xlsx (שיקים או כרטסת ספק) כטבלת טקסט, הצורה שהמפענחים של המודול קוראים.
+ * קובץ שיקים בפורמט xlsx כטבלת טקסט, הצורה שהמפענח של המודול קורא.
  * לא שומר דבר: הטקסט חוזר לדפדפן, ומשם הוא ממשיך כמו קובץ CSV.
  */
 export async function convertXlsxFile(formData: FormData): Promise<FileText> {
@@ -438,41 +337,5 @@ export async function confirmCheckImport(input: unknown): Promise<ActionResult> 
     };
   } catch (error) {
     return failure("confirmCheckImport", error);
-  }
-}
-
-// ───────────────────────── התאמת כרטסת ─────────────────────────
-
-/** משווה כרטסת שספק שלח לתנועות שלנו. קריאה בלבד: לא כותב דבר. */
-export async function runReconciliation(input: unknown): Promise<ReconciliationResult> {
-  await requireModule("finance");
-  const parsed = fileInput.extend({ supplierId }).safeParse(input);
-  if (!parsed.success) return invalid(parsed.error);
-
-  try {
-    const statement = parseStatementFile(parsed.data.text);
-    if (statement.blocker) return { ok: false, message: statement.blocker };
-    const dates = statement.rows.map((r) => r.date).sort();
-    const range = { from: dates[0] ?? "", to: dates[dates.length - 1] ?? "" };
-    const ours = await getOurSideForReconciliation(parsed.data.supplierId, range);
-    if (!ours) return { ok: false, message: "הספק לא נמצא." };
-
-    const theirs = statement.rows.map((r) => ({ id: r.id, date: r.date, ref: r.ref, amount: r.amount, description: r.description }));
-    const result = reconcile(ours.rows, theirs);
-    return {
-      ok: true,
-      result: {
-        fileName: parsed.data.fileName,
-        range,
-        theirClosing: statement.closingBalance,
-        closingFrom: statement.closingFrom,
-        ourBalance: ours.balance,
-        balanceDiff: statement.closingBalance === null ? null : sumAmounts([statement.closingBalance, -ours.balance]),
-        ...result,
-        rejected: statement.rejected.slice(0, 50),
-      },
-    };
-  } catch (error) {
-    return failure("runReconciliation", error);
   }
 }

@@ -36,27 +36,6 @@ export type FlowCheck = {
 export const WEEK_DAYS = 7;
 export const MONTH_DAYS = 30;
 
-export type UpcomingSummary = {
-  week: { total: number; count: number };
-  month: { total: number; count: number };
-  /** היום הקרוב ביותר שיוצא בו שיק, או null כשאין שיקים פתוחים בחלון. */
-  nextDueDate: IsoDate | null;
-};
-
-/** מקבל שיקים פתוחים בלבד. סופר שיקים יוצאים. */
-export function summarizeUpcoming(openChecks: readonly FlowCheck[], today: IsoDate): UpcomingSummary {
-  const outgoing = openChecks.filter((c) => c.direction === "outgoing" && c.dueDate >= today);
-  const within = (days: number) => outgoing.filter((c) => daysBetween(today, c.dueDate) < days);
-  const week = within(WEEK_DAYS);
-  const month = within(MONTH_DAYS);
-  const next = month.reduce<IsoDate | null>((min, c) => (min === null || c.dueDate < min ? c.dueDate : min), null);
-  return {
-    week: { total: sumAmounts(week.map((c) => c.amount)), count: week.length },
-    month: { total: sumAmounts(month.map((c) => c.amount)), count: month.length },
-    nextDueDate: next,
-  };
-}
-
 export type WeekGroup<T> = {
   /** 0 = שבעת הימים הקרובים, 1 = השבוע שאחריהם, וכן הלאה. */
   index: number;
