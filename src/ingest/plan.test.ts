@@ -1,0 +1,148 @@
+import { describe, expect, it } from "vitest";
+import { fromComaxFileDate, israelDate, toComaxFileDate } from "./dates";
+import type { LandedFile } from "./db/port";
+import { identifyFile } from "./file-kinds";
+import { earliestRelevantDate, planWork } from "./plan";
+import { parseIngestRequest } from "./request";
+
+const f = (name: string, size = 10) => ({ name, size, modifiedAt: null });
+const landed = (kind: LandedFile["kind"], businessDate: string): LandedFile => ({
+  kind,
+  businessDate,
+  sha256: "a".repeat(64),
+  sizeBytes: 10,
+  parseStatus: "parsed",
+  rowsFailed: 0,
+});
+const TODAY = "2026-11-08";
+
+describe("תאריכים", () => {
+  it("היום לפי ישראל, גם כשב-UTC עוד אתמול", () => {
+    expect(israelDate(new Date("2026-11-08T22:30:00Z"))).toBe("2026-11-09");
+    expect(israelDate(new Date("2026-07-08T20:59:00Z"))).toBe("2026-07-08");
+    expect(israelDate(new Date("2026-07-08T21:00:00Z"))).toBe("2026-07-09");
+  });
+
+  it("תבנית התאריך בשמות הקבצים", () => {
+    expect(toComaxFileDate("2026-07-12")).toBe("12.07.26");
+    expect(fromComaxFileDate("12.07.26")).toBe("2026-07-12");
+    expect(fromComaxFileDate("12.07.2026")).toBe("2026-07-12");
+    expect(fromComaxFileDate("31.02.26")).toBeNull();
+  });
+});
+
+describe("identifyFile", () => {
+  it("מזהה קובצי אב וקובצי תנועות", () => {
+    expect(identifyFile("Store.txt")).toMatchObject({ kind: "store", date: null });
+    expect(identifyFile("DailySales_08.11.26.txt")).toMatchObject({ kind: "daily_sales", date: "2026-11-08" });
+    expect(identifyFile("KupaDoc_Header_08.11.26.txt")).toMatchObject({ kind: "kupa_doc_header", date: "2026-11-08" });
+  });
+
+  it("מקבל גם את סדר המילים שבהזמנה מול קומקס, ובלי תלות באותיות גדולות", () => {
+    expect(identifyFile("Header_KupaDoc_08.11.26.txt")?.kind).toBe("kupa_doc_header");
+    expect(identifyFile("lines_kupadoc_08.11.26.TXT")?.kind).toBe("kupa_doc_lines");
+    expect(identifyFile("Sochens.txt")?.kind).toBe("sochen");
+    expect(identifyFile("ItrotStore_Prt_01.11.26.txt")?.kind).toBe("prt_itrot_store");
+  });
+
+  it("270 הן תעודות כניסה ו-470 תעודות העברה; ההחזרות לספק מזוהות ועוד לא רשומות במרשם", () => {
+    expect(identifyFile("Lines_270Doc_08.11.26.txt")).toMatchObject({ kind: "doc270_lines", date: "2026-11-08" });
+    expect(identifyFile("Doc270_Lines_08.11.26.txt")?.def.registered).toBe(true);
+    expect(identifyFile("Header_270Doc_08.11.26.txt")?.def.registered).toBe(false);
+    expect(identifyFile("Lines_470Doc_08.11.26.txt")?.kind).toBe("doc470_lines");
+    expect(identifyFile("Header_HechzerSpk_08.11.26.txt")).toMatchObject({ kind: "hechzer_spk_header" });
+    expect(identifyFile("Lines_HechzerSpk_08.11.26.txt")?.def).toMatchObject({ handling: "land", registered: false });
+  });
+
+  it("קובץ לא מוכר, תאריך פגום וקבצים אסורים", () => {
+    expect(identifyFile("Reward_For_Prt.txt")).toBeNull();
+    expect(identifyFile("DailySales_99.99.26.txt")).toBeNull();
+    expect(identifyFile("DailySales_08.11.26.txt.bak")).toBeNull();
+    expect(identifyFile("Customers.txt")?.def.handling).toBe("blocked");
+    expect(identifyFile("Users.txt")?.def.handling).toBe("blocked");
+  });
+});
+
+describe("planWork", () => {
+  const options = { today: TODAY, lookbackDays: 3 };
+
+  it("ריצה רגילה: קובצי אב בסדר הטעינה, וימים מהישן לחדש", () => {
+    const plan = planWork(
+      [f("Prt.txt"), f("Store.txt"), f("Departments.txt"), f("DailySales_08.11.26.txt"), f("DailySales_07.11.26.txt"), f("Mivza.txt")],
+      [],
+      options,
+    );
+    expect(plan.masters.map((m) => m.kind)).toEqual(["departments", "prt", "store"]);
+    expect(plan.days.map((d) => d.date)).toEqual(["2026-11-07", "2026-11-08"]);
+    expect(plan.ignored).toBe(1);
+    expect(plan.window).toEqual({ from: "2026-11-05", to: "2026-11-08" });
+  });
+
+  it("אוסף קובץ ישן שעוד לא נחת, ולא חוזר לקובץ ישן שכבר נחת", () => {
+    const listing = [f("DailySales_01.11.26.txt"), f("DailySales_02.11.26.txt"), f("DailySales_08.11.26.txt")];
+    const plan = planWork(listing, [landed("daily_sales", "2026-11-02")], options);
+    expect(plan.days.map((d) => d.date)).toEqual(["2026-11-01", "2026-11-08"]);
+    expect(earliestRelevantDate(listing, options)).toBe("2026-11-01");
+  });
+
+  it("ימים אחרונים נבדקים שוב גם אם נחתו, כי קומקס משכתב אותם", () => {
+    const plan = planWork([f("DailySales_06.11.26.txt")], [landed("daily_sales", "2026-11-06")], options);
+    expect(plan.days.map((d) => d.date)).toEqual(["2026-11-06"]);
+  });
+
+  it("קבצים חסומים לא מתוכננים להורדה, ותאריך עתידי לא נלקח", () => {
+    const plan = planWork([f("Customers.txt"), f("Users.txt"), f("DailySales_09.11.26.txt")], [], options);
+    expect(plan.masters).toEqual([]);
+    expect(plan.days).toEqual([]);
+    expect(plan.blocked).toEqual(["Customers.txt", "Users.txt"]);
+  });
+
+  it("סוג שעוד לא במרשם מדווח ולא מתוכנן", () => {
+    const plan = planWork([f("Header_270Doc_08.11.26.txt"), f("Lines_270Doc_08.11.26.txt")], [], options);
+    expect(plan.unregistered).toEqual(["Header_270Doc_08.11.26.txt"]);
+    expect(plan.days[0]?.files.map((x) => x.kind)).toEqual(["doc270_lines"]);
+  });
+
+  it("יום שעבר בלי קובצי מכירות, לא בשרת ולא ב-raw, מדווח כחסר; היום עצמו לא", () => {
+    const plan = planWork(
+      [f("DailySales_07.11.26.txt"), f("KupaDoc_Header_07.11.26.txt"), f("KupaDoc_Lines_07.11.26.txt")],
+      [landed("daily_sales", "2026-11-06"), landed("kupa_doc_header", "2026-11-06"), landed("kupa_doc_lines", "2026-11-06")],
+      { today: TODAY, lookbackDays: 2 },
+    );
+    expect(plan.missing).toEqual([]);
+    const gap = planWork([f("DailySales_07.11.26.txt")], [], { today: TODAY, lookbackDays: 1 });
+    expect(gap.missing).toEqual([
+      { kind: "kupa_doc_header", date: "2026-11-07" },
+      { kind: "kupa_doc_lines", date: "2026-11-07" },
+    ]);
+  });
+
+  it("השלמת טווח: רק הקבצים שבטווח", () => {
+    const range = { from: "2026-11-02", to: "2026-11-03" };
+    const plan = planWork(
+      [f("DailySales_01.11.26.txt"), f("DailySales_02.11.26.txt"), f("DailySales_08.11.26.txt")],
+      [],
+      { today: TODAY, lookbackDays: 3, range },
+    );
+    expect(plan.days.map((d) => d.date)).toEqual(["2026-11-02"]);
+    expect(plan.missing.filter((m) => m.kind === "daily_sales")).toEqual([{ kind: "daily_sales", date: "2026-11-03" }]);
+  });
+});
+
+describe("parseIngestRequest", () => {
+  const parse = (query: string) => parseIngestRequest(new URLSearchParams(query), TODAY);
+
+  it("בלי פרמטרים: ריצה מתוזמנת רגילה", () => {
+    expect(parse("")).toEqual({ ok: true, trigger: "cron", range: undefined });
+  });
+
+  it("יום אחד וטווח", () => {
+    expect(parse("date=2026-11-05")).toEqual({ ok: true, trigger: "backfill", range: { from: "2026-11-05", to: "2026-11-05" } });
+    expect(parse("from=2026-11-01&to=2026-11-08")).toMatchObject({ ok: true, range: { from: "2026-11-01", to: "2026-11-08" } });
+  });
+
+  it.each(["date=5/11/2026", "date=2026-02-31", "from=2026-11-01", "from=2026-11-05&to=2026-11-01", "date=2026-11-09", "date=2026-11-01&from=2026-11-01&to=2026-11-02", "from=2026-08-01&to=2026-11-08", "date=2014-12-31"])(
+    "דוחה %s",
+    (query) => expect(parse(query).ok).toBe(false),
+  );
+});

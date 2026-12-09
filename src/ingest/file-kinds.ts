@@ -1,0 +1,139 @@
+/**
+ * סוגי הקבצים ב-FTP של קומקס, ומה הצינור עושה עם כל אחד.
+ *
+ * הרשימה משקפת את raw.file_kinds (supabase/migrations/20261209000004_raw.sql):
+ * אותם מפתחות ואותן תבניות שם. raw.begin_file() דוחה סוג שאינו רשום שם, ולכן
+ * סוג חדש מתחיל בשורה במרשם, ורק אחר כך כאן.
+ *
+ *   parse    נוחת ב-raw, מפוענח ונכתב ל-core.
+ *   land     נוחת ב-raw כפי שהוא. אין מפענח, כי המבנה לא ידוע או לא מאומת.
+ *   blocked  לא יורד מה-FTP בכלל (מידע אישי).
+ *
+ * שמות: לפי הזמנת העבודה מול קומקס (מאי 2026) חלק מהקבצים הוזמנו בסדר מילים אחר
+ * ממה שנצפה בשרת (Header_KupaDoc מול KupaDoc_Header, Lines_270Doc מול Doc270_Lines,
+ * Sochens מול Sochen). לכן לכל סוג יש כמה תבניות שם, וכולן מתקבלות.
+ *
+ * מה כל תעודה, לפי אותה הזמנה (לא אומת מול קובץ): 270 = תעודות כניסה,
+ * 470 = תעודות העברה. המסמכים הישנים (COMAX_SFTP_FINDINGS) הניחו הפוך; ההזמנה גוברת.
+ * במרשם שבמסד core_target של שני הסוגים עדיין רשום לפי ההנחה הישנה.
+ *
+ * registered: false = הסוג עוד לא רשום ב-raw.file_kinds, ו-raw.begin_file() ידחה
+ * אותו. קובץ כזה מזוהה ומדווח בכל ריצה, אבל לא נוחת עד שתתווסף לו שורה במרשם
+ * (הגירה) והדגל כאן יוסר.
+ */
+import { fromComaxFileDate } from "./dates";
+
+export type FileKind =
+  | "store"
+  | "snif"
+  | "departments"
+  | "prt_groups"
+  | "prt"
+  | "suppliers"
+  | "prt_spk"
+  | "sochen"
+  | "price_lists_items"
+  | "daily_sales"
+  | "kupa_doc_header"
+  | "kupa_doc_lines"
+  | "daily_inventory"
+  | "prt_itrot_store"
+  | "daily_buy"
+  | "doc470_lines"
+  | "doc270_lines"
+  | "htnu"
+  | "customers"
+  | "users"
+  // עוד לא במרשם שבמסד:
+  | "doc270_header"
+  | "doc470_header"
+  | "hechzer_spk_header"
+  | "hechzer_spk_lines";
+
+export type FileHandling = "parse" | "land" | "blocked";
+
+export type FileKindDef = {
+  kind: FileKind;
+  /** שמות אפשריים לקובץ. `{date}` = DD.MM.YY (או DD.MM.YYYY). הראשון הוא זה שבמרשם. */
+  patterns: readonly string[];
+  /** dated = יש תאריך בשם (יומי או חודשי). master = קובץ אחד שמוחלף כל פעם. */
+  cadence: "master" | "dated";
+  handling: FileHandling;
+  /** false = חסרה שורה ב-raw.file_kinds; הקובץ מדווח ולא נוחת. */
+  registered: boolean;
+};
+
+const def = (
+  kind: FileKind,
+  cadence: FileKindDef["cadence"],
+  handling: FileHandling,
+  patterns: string[],
+  registered = true,
+): FileKindDef => ({ kind, cadence, handling, patterns, registered });
+
+export const FILE_KINDS: readonly FileKindDef[] = [
+  // קובצי אב. הסדר הוא סדר הטעינה: מחלקות וקבוצות לפני פריטים (מפתחות זרים).
+  def("departments", "master", "parse", ["Departments.txt"]),
+  def("prt_groups", "master", "parse", ["PrtGroups.txt"]),
+  def("prt", "master", "parse", ["Prt.txt"]),
+  def("store", "master", "parse", ["Store.txt"]),
+  def("sochen", "master", "parse", ["Sochen.txt", "Sochens.txt"]),
+  def("snif", "master", "land", ["Snif.txt"]),
+  def("suppliers", "master", "land", ["Suppliers.txt"]),
+  def("prt_spk", "master", "land", ["Prt_Spk.txt"]),
+  def("customers", "master", "blocked", ["Customers.txt"]),
+  def("users", "master", "blocked", ["Users.txt"]),
+  // קובצי תנועות.
+  def("daily_sales", "dated", "parse", ["DailySales_{date}.txt"]),
+  def("kupa_doc_header", "dated", "parse", ["KupaDoc_Header_{date}.txt", "Header_KupaDoc_{date}.txt"]),
+  def("kupa_doc_lines", "dated", "parse", ["KupaDoc_Lines_{date}.txt", "Lines_KupaDoc_{date}.txt"]),
+  def("price_lists_items", "dated", "land", ["PriceListsItems_{date}.txt"]),
+  // לפי ההזמנה: "העברות בין מחסנים". שינויים, לא תמונת מלאי.
+  def("daily_inventory", "dated", "land", ["DailyInventory_{date}.txt"]),
+  def("prt_itrot_store", "dated", "land", ["Prt_ItrotStore_{date}.txt", "ItrotStore_Prt_{date}.txt"]),
+  def("daily_buy", "dated", "land", ["DailyBuy_{date}.txt"]),
+  // תעודות כניסה (270). כאן יתחבר המפענח של תעודות הכניסה: parsers/receipts.ts.
+  def("doc270_lines", "dated", "land", ["Doc270_Lines_{date}.txt", "Lines_270Doc_{date}.txt"]),
+  def("doc270_header", "dated", "land", ["Doc270_Header_{date}.txt", "Header_270Doc_{date}.txt"], false),
+  // תעודות העברה (470).
+  def("doc470_lines", "dated", "land", ["Doc470_Lines_{date}.txt", "Lines_470Doc_{date}.txt"]),
+  def("doc470_header", "dated", "land", ["Doc470_Header_{date}.txt", "Header_470Doc_{date}.txt"], false),
+  // החזרות לספק.
+  def("hechzer_spk_header", "dated", "land", ["HechzerSpk_Header_{date}.txt", "Header_HechzerSpk_{date}.txt"], false),
+  def("hechzer_spk_lines", "dated", "land", ["HechzerSpk_Lines_{date}.txt", "Lines_HechzerSpk_{date}.txt"], false),
+  def("htnu", "dated", "land", ["Htnu_{date}.txt"]),
+];
+
+/** קובצי התנועות שבלעדיהם יום נחשב חסר. */
+export const REQUIRED_DAILY_KINDS: readonly FileKind[] = ["daily_sales", "kupa_doc_header", "kupa_doc_lines"];
+
+const BY_KIND = new Map(FILE_KINDS.map((d) => [d.kind, d]));
+
+export function fileKindDef(kind: FileKind): FileKindDef {
+  const found = BY_KIND.get(kind);
+  if (!found) throw new Error(`סוג קובץ לא מוכר: ${kind}`);
+  return found;
+}
+
+export type IdentifiedFile = { kind: FileKind; def: FileKindDef; date: string | null };
+
+/**
+ * מזהה קובץ לפי שמו, בלי הבדל בין אותיות גדולות לקטנות ובכל אחת מהתבניות של הסוג.
+ * קובץ שאינו ברשימה מוחזר כ-null ולא נוגעים בו.
+ */
+export function identifyFile(name: string): IdentifiedFile | null {
+  const lower = name.trim().toLowerCase();
+  for (const d of FILE_KINDS) {
+    for (const pattern of d.patterns) {
+      if (d.cadence === "master") {
+        if (lower === pattern.toLowerCase()) return { kind: d.kind, def: d, date: null };
+        continue;
+      }
+      const [prefix = "", suffix = ""] = pattern.toLowerCase().split("{date}");
+      if (!lower.startsWith(prefix) || !lower.endsWith(suffix)) continue;
+      const date = fromComaxFileDate(lower.slice(prefix.length, lower.length - suffix.length));
+      if (date) return { kind: d.kind, def: d, date };
+    }
+  }
+  return null;
+}
