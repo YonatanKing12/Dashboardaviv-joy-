@@ -1,24 +1,29 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { canAccess, homePathFor, requireModule, requireUser } from "@/lib/auth";
-import { EmptyState, Page } from "@/ui";
-import { CompassIcon } from "@/ui/icons";
+import { CompassScreen } from "@/modules/dashboard/components/compass-screen";
+import { getCompass } from "@/modules/dashboard/queries";
+import { Page } from "@/ui";
 
 export const metadata: Metadata = { title: "מצפן" };
 
-/** שלד. התוכן נבנה ב-src/modules/dashboard ומורכב כאן. */
-export default async function DashboardPage() {
+type SearchParams = Promise<{ month?: string | string[]; branch?: string | string[] }>;
+
+const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value);
+
+/** המצפן: שומר, קריאת נתונים, הרכבה. התוכן ב-src/modules/dashboard. */
+export default async function DashboardPage({ searchParams }: { searchParams: SearchParams }) {
   // מסך הבית. מי שהתפקיד שלו לא כולל את המצפן (רכש, סוכן) עובר למסך הבית שלו.
   const user = await requireUser();
   if (!canAccess(user.role, "dashboard")) redirect(homePathFor(user.role));
   await requireModule("dashboard");
 
+  const params = await searchParams;
+  const result = await getCompass({ month: first(params.month), branch: first(params.branch) });
+
   return (
     <Page>
-      <EmptyState icon={<CompassIcon />} title="תמונת המצב עוד לא מוכנה">
-        <p>כאן תופיע התשובה לשאלה איך החודש הולך: מכירות, רווח וצפי לסוף החודש, לכל הרשת ולכל סניף.</p>
-        <p>המסך יתמלא אחרי שנתוני המכירות מקומקס ייטענו למערכת בפעם הראשונה.</p>
-      </EmptyState>
+      <CompassScreen result={result} />
     </Page>
   );
 }
