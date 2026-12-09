@@ -3,14 +3,462 @@
 /**
  * פעולות השרת של מודול סלקום.
  *
- * כל פונקציה מיוצאת מתחילה בשומר (requireModule / requireRole / requireUser),
- * אחר כך מאמתת קלט ב-zod, כותבת, ורושמת ב-audit_log אם נגעה בכסף, שכר או הרשאות:
- *
- *   export async function saveSomething(input: unknown) {
- *     const user = await requireModule("cellcom");
- *     const data = schema.parse(input);
- *     ...
- *   }
- *
- * `npm run lint` נכשל על פעולה שלא מתחילה בשומר (scripts/check-actions.mjs).
+ * כל פונקציה מיוצאת מתחילה בשומר, מאמתת קלט ב-zod, כותבת דרך הלקוח של המשתמש (RLS),
+ * רושמת ביומן כשהיא נוגעת בכסף, ומחזירה תוצאה עם הודעה בעברית.
+ * אף כתיבה כאן לא הורצה מול מסד; שמות העמודות הוצמדו לקובצי ההגירה.
  */
+import { createHash } from "node:crypto";
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { writeAudit } from "@/lib/audit";
+import { requireModule, requireRole } from "@/lib/auth";
+import { createServerSupabase } from "@/lib/supabase/server";
+import { keyForText, matchModel } from "./domain/model";
+import { checkVoidReason, isIsoDate, parseAmount, todayInIsrael, validateSale, type SaleField } from "./domain/sale";
+import { decodeStockBytes, parseStockText } from "./domain/stock";
+import type { ActionResult } from "./types";
+
+const GENERIC_ERROR = "השמירה נכשלה. כדאי לנסות שוב, ואם זה חוזר לפנות למנהל המערכת";
+const UNIQUE_VIOLATION = "23505";
+const FOREIGN_KEY_VIOLATION = "23503";
+const DISTRIBUTOR_SETTING_KEY = "cellcom.distributor_supplier_id";
+// פעולת שרת מקבלת עד 1MB כברירת מחדל של Next; דוח מלאי של סלקום קטן מזה בהרבה.
+const MAX_STOCK_FILE_BYTES = 900 * 1024;
+
+function revalidateCellcom() {
+  revalidatePath("/cellcom", "layout");
+  revalidatePath("/portal/cellcom");
+}
+
+// ───────────────────────── רישום מכירה (סוכן) ─────────────────────────
+
+const saleSchema = z.object({
+  model: z.string().max(120),
+  otherText: z.string().max(200).optional(),
+  amount: z.string().max(20),
+  imei: z.string().max(40),
+  paymentType: z.string().max(20),
+  saleDate: z.string().max(10),
+});
+
+export type RecordSaleResult =
+  | { ok: true; sale: { id: number; modelText: string; amount: number; imeiTail: string } }
+  | { ok: false; message: string; errors?: Partial<Record<SaleField, string>> };
+
+/**
+ * סוכן רושם מכירה של עצמו. העובד והסניף נקבעים לפי המשתמש המחובר ולא לפי הטופס;
+ * גם אם מישהו ישלח ערך אחר, מדיניות ה-RLS דוחה שורה שאינה של הסוכן ושל הסניף שלו.
+ */
+export async function recordSale(input: unknown): Promise<RecordSaleResult> {
+  const user = await requireModule("portal");
+  const parsed = saleSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, message: "הטופס לא נשלח כמו שצריך. כדאי לרענן את המסך ולנסות שוב" };
+  if (user.employeeId === null || user.branchId === null) {
+    return { ok: false, message: "המשתמש שלך לא משויך לעובד ולסניף, ולכן אי אפשר לרשום מכירה. צריך לפנות למנהל" };
+  }
+
+  const supabase = await createServerSupabase();
+  const { data: models, error: modelsError } = await supabase
+    .schema("app")
+    .from("cellcom_models")
+    .select("key, label")
+    .eq("is_active", true)
+    .returns<Array<{ key: string; label: string }>>();
+  if (modelsError) return { ok: false, message: GENERIC_ERROR };
+
+  const checked = validateSale(parsed.data, {
+    today: todayInIsrael(),
+    models: new Map((models ?? []).map((m) => [m.key, m.label])),
+  });
+  if (!checked.ok) return { ok: false, message: "יש שדות שצריך לתקן", errors: checked.errors };
+
+  const { data: row, error } = await supabase
+    .schema("app")
+    .from("cellcom_sales")
+    .insert({ ...checked.sale, employee_id: user.employeeId, store_id: user.branchId, status: "active" })
+    .select("id")
+    .single<{ id: number }>();
+
+  if (error) {
+    if (error.code === UNIQUE_VIOLATION) {
+      return {
+        ok: false,
+        message: "המכשיר הזה כבר רשום כמכירה",
+        errors: { imei: "ה-IMEI הזה כבר נרשם כמכירה, אצלך או אצל סוכן אחר. אם הקלדת נכון, צריך לפנות למנהל הסניף" },
+      };
+    }
+    return { ok: false, message: GENERIC_ERROR };
+  }
+
+  // המכירה כבר נשמרה, והטריגר במסד רשם את השורה ביומן. כישלון ברישום הנוסף לא מבטל אותה,
+  // כי ניסיון חוזר של הסוכן היה נתקל ב-IMEI כפול.
+  try {
+    await writeAudit(supabase, {
+      action: "cellcom_sale.create",
+      entity: "app.cellcom_sales",
+      entityId: String(row.id),
+      summary: "נרשמה מכירת סלקום",
+    });
+  } catch {
+    // נשען על הטריגר.
+  }
+
+  revalidateCellcom();
+  return {
+    ok: true,
+    sale: { id: row.id, modelText: checked.sale.model_text, amount: checked.sale.amount, imeiTail: checked.sale.serial.slice(-4) },
+  };
+}
+
+// ───────────────────────── ביטול מכירה (בעלים, מנהל) ─────────────────────────
+
+const voidSchema = z.object({ id: z.number().int().positive(), reason: z.string().max(400) });
+
+/** ביטול הוא שינוי סטטוס עם סיבה, לא מחיקה. השורה נשארת ונראית ברשימה כמבוטלת. */
+export async function voidSale(input: unknown): Promise<ActionResult> {
+  await requireModule("cellcom");
+  const parsed = voidSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, message: "הבקשה לא תקינה" };
+  const reason = checkVoidReason(parsed.data.reason);
+  if (!reason.ok) return { ok: false, message: reason.message };
+
+  const supabase = await createServerSupabase();
+  const { data, error } = await supabase
+    .schema("app")
+    .from("cellcom_sales")
+    .update({ status: "void", void_reason: reason.reason })
+    .eq("id", parsed.data.id)
+    .eq("status", "active")
+    .select("id")
+    .returns<Array<{ id: number }>>();
+  if (error) return { ok: false, message: GENERIC_ERROR };
+  if (!data || data.length === 0) {
+    return { ok: false, message: "המכירה לא נמצאה, כבר בוטלה, או שאינה בסניף שלך" };
+  }
+
+  try {
+    await writeAudit(supabase, {
+      action: "cellcom_sale.void",
+      entity: "app.cellcom_sales",
+      entityId: String(parsed.data.id),
+      summary: `מכירת סלקום בוטלה: ${reason.reason}`,
+    });
+  } catch {
+    revalidateCellcom();
+    return { ok: false, message: "המכירה בוטלה, אבל הרישום ביומן נכשל. כדאי לעדכן את מנהל המערכת" };
+  }
+  revalidateCellcom();
+  return { ok: true };
+}
+
+// ───────────────────────── דגמים (בעלים) ─────────────────────────
+
+const addModelsSchema = z.object({ lines: z.string().min(1).max(8000) });
+
+/**
+ * הוספת דגמים: שורה לכל דגם, ואפשר להוסיף מחיר אחרי פסיק ("iPhone 17 256 — Black, 3800").
+ * דגם שכבר קיים מתעדכן (שם ומחיר) וחוזר להיות פעיל.
+ */
+export async function addModels(input: unknown): Promise<ActionResult<{ saved: number }>> {
+  await requireRole("owner");
+  const parsed = addModelsSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, message: "צריך להקליד לפחות דגם אחד" };
+
+  const rows = new Map<string, { key: string; label: string; sale_price: number | null; is_active: boolean }>();
+  for (const rawLine of parsed.data.lines.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    let label = line;
+    let price: number | null = null;
+    const comma = line.lastIndexOf(",");
+    if (comma !== -1) {
+      const maybePrice = parseAmount(line.slice(comma + 1).trim());
+      if (maybePrice !== null) {
+        price = maybePrice;
+        label = line.slice(0, comma).trim();
+      }
+    }
+    if (label.length < 2 || label.length > 80) {
+      return { ok: false, message: `שם הדגם "${label.slice(0, 30)}" קצר או ארוך מדי (2 עד 80 תווים)` };
+    }
+    const key = keyForText(label);
+    rows.set(key, { key, label, sale_price: price, is_active: true });
+  }
+  if (rows.size === 0) return { ok: false, message: "צריך להקליד לפחות דגם אחד" };
+  if (rows.size > 200) return { ok: false, message: "אפשר להוסיף עד 200 דגמים בפעם אחת" };
+
+  const supabase = await createServerSupabase();
+  const { error } = await supabase.schema("app").from("cellcom_models").upsert([...rows.values()], { onConflict: "key" });
+  if (error) return { ok: false, message: GENERIC_ERROR };
+  revalidateCellcom();
+  return { ok: true, saved: rows.size };
+}
+
+const updateModelSchema = z.object({
+  key: z.string().min(1).max(120),
+  isActive: z.boolean().optional(),
+  salePrice: z.union([z.string().max(20), z.null()]).optional(),
+});
+
+/** הפעלה או הסתרה של דגם מהטופס, ועדכון מחיר ברירת המחדל. דגם לא נמחק, כי מכירות מפנות אליו. */
+export async function updateModel(input: unknown): Promise<ActionResult> {
+  await requireRole("owner");
+  const parsed = updateModelSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, message: "הבקשה לא תקינה" };
+
+  const patch: { is_active?: boolean; sale_price?: number | null } = {};
+  if (parsed.data.isActive !== undefined) patch.is_active = parsed.data.isActive;
+  if (parsed.data.salePrice !== undefined) {
+    if (parsed.data.salePrice === null || parsed.data.salePrice.trim() === "") patch.sale_price = null;
+    else {
+      const price = parseAmount(parsed.data.salePrice);
+      if (price === null) return { ok: false, message: "המחיר צריך להיות מספר" };
+      patch.sale_price = price;
+    }
+  }
+  if (Object.keys(patch).length === 0) return { ok: true };
+
+  const supabase = await createServerSupabase();
+  const { error } = await supabase.schema("app").from("cellcom_models").update(patch).eq("key", parsed.data.key);
+  if (error) return { ok: false, message: GENERIC_ERROR };
+  revalidateCellcom();
+  return { ok: true };
+}
+
+// ───────────────────────── תעריפי עמלה (בעלים) ─────────────────────────
+
+const rateSchema = z.object({
+  validFrom: z.string().max(10),
+  amount: z.string().max(20),
+  note: z.string().max(200).optional(),
+});
+
+/** תעריף עמלה חדש מתאריך מסוים. תעריף קיים לאותו תאריך מוחלף. */
+export async function saveCommissionRate(input: unknown): Promise<ActionResult> {
+  await requireRole("owner");
+  const parsed = rateSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, message: "הבקשה לא תקינה" };
+  if (!isIsoDate(parsed.data.validFrom)) return { ok: false, message: "צריך לבחור ממתי התעריף חל" };
+  const amount = parseAmount(parsed.data.amount);
+  if (amount === null || amount < 0) return { ok: false, message: "העמלה ליחידה צריכה להיות מספר, אפס או יותר" };
+  if (amount > 10_000) return { ok: false, message: "העמלה ליחידה גבוהה מדי. כדאי לבדוק את המספר" };
+
+  const supabase = await createServerSupabase();
+  const { error } = await supabase
+    .schema("app")
+    .from("cellcom_commission_rates")
+    .upsert(
+      { valid_from: parsed.data.validFrom, amount_per_unit: Math.round(amount * 100) / 100, note: parsed.data.note?.trim() || null },
+      { onConflict: "valid_from" },
+    );
+  if (error) return { ok: false, message: GENERIC_ERROR };
+
+  await writeAudit(supabase, {
+    action: "cellcom_rate.save",
+    entity: "app.cellcom_commission_rates",
+    entityId: parsed.data.validFrom,
+    summary: `תעריף עמלת סלקום נקבע מ-${parsed.data.validFrom}`,
+  });
+  revalidateCellcom();
+  return { ok: true };
+}
+
+const deleteRateSchema = z.object({ validFrom: z.string().max(10) });
+
+export async function deleteCommissionRate(input: unknown): Promise<ActionResult> {
+  await requireRole("owner");
+  const parsed = deleteRateSchema.safeParse(input);
+  if (!parsed.success || !isIsoDate(parsed.data.validFrom)) return { ok: false, message: "הבקשה לא תקינה" };
+
+  const supabase = await createServerSupabase();
+  const { error } = await supabase.schema("app").from("cellcom_commission_rates").delete().eq("valid_from", parsed.data.validFrom);
+  if (error) return { ok: false, message: GENERIC_ERROR };
+
+  await writeAudit(supabase, {
+    action: "cellcom_rate.delete",
+    entity: "app.cellcom_commission_rates",
+    entityId: parsed.data.validFrom,
+    summary: `תעריף עמלת סלקום מ-${parsed.data.validFrom} נמחק`,
+  });
+  revalidateCellcom();
+  return { ok: true };
+}
+
+// ───────────────────────── המפיץ (בעלים) ─────────────────────────
+
+const distributorSchema = z.object({ supplierId: z.union([z.number().int().positive(), z.null()]) });
+
+/** קובע איזה ספק הוא המפיץ שמזכה על מכירות סלקום, לחישוב "מה חייבים לנו". */
+export async function setDistributor(input: unknown): Promise<ActionResult> {
+  await requireRole("owner");
+  const parsed = distributorSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, message: "הבקשה לא תקינה" };
+
+  const supabase = await createServerSupabase();
+  const { error } =
+    parsed.data.supplierId === null
+      ? await supabase.schema("app").from("settings").delete().eq("key", DISTRIBUTOR_SETTING_KEY)
+      : await supabase
+          .schema("app")
+          .from("settings")
+          .upsert(
+            {
+              key: DISTRIBUTOR_SETTING_KEY,
+              value_type: "number",
+              value_number: parsed.data.supplierId,
+              label: "הספק שמזכה על מכירות סלקום (המפיץ)",
+            },
+            { onConflict: "key" },
+          );
+  if (error) return { ok: false, message: GENERIC_ERROR };
+  revalidateCellcom();
+  return { ok: true };
+}
+
+// ───────────────────────── כינויי דגמים (בעלים) ─────────────────────────
+
+const aliasSchema = z.object({ itemName: z.string().min(1).max(200), modelKey: z.string().min(1).max(120) });
+
+/**
+ * משייך שם מקובץ המלאי לדגם ברשימה: שומר כינוי לפעמים הבאות,
+ * ומעדכן את השורות של הצילום האחרון שנושאות את השם הזה.
+ */
+export async function assignAlias(input: unknown): Promise<ActionResult> {
+  await requireRole("owner");
+  const parsed = aliasSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, message: "צריך לבחור דגם" };
+  const aliasKey = keyForText(parsed.data.itemName);
+  if (aliasKey === parsed.data.modelKey) return { ok: false, message: "השם הזה כבר מזוהה כדגם הזה" };
+
+  const supabase = await createServerSupabase();
+  const { error } = await supabase
+    .schema("app")
+    .from("cellcom_model_aliases")
+    .upsert(
+      { alias_key: aliasKey, model_key: parsed.data.modelKey, note: parsed.data.itemName.slice(0, 200) },
+      { onConflict: "alias_key" },
+    );
+  if (error) {
+    return { ok: false, message: error.code === FOREIGN_KEY_VIOLATION ? "הדגם שנבחר כבר לא ברשימה" : GENERIC_ERROR };
+  }
+
+  const { data: snapshot } = await supabase
+    .schema("app")
+    .from("cellcom_stock_snapshots")
+    .select("id")
+    .order("snapshot_date", { ascending: false })
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle<{ id: number }>();
+  if (snapshot) {
+    const { error: updateError } = await supabase
+      .schema("app")
+      .from("cellcom_stock_items")
+      .update({ model_key: parsed.data.modelKey })
+      .eq("snapshot_id", snapshot.id)
+      .eq("item_name", parsed.data.itemName)
+      .is("model_key", null);
+    if (updateError) return { ok: false, message: "הכינוי נשמר, אבל המלאי הנוכחי לא התעדכן. העלאה חוזרת של הקובץ תתקן" };
+  }
+  revalidateCellcom();
+  return { ok: true };
+}
+
+const deleteAliasSchema = z.object({ aliasKey: z.string().min(1).max(200) });
+
+export async function deleteAlias(input: unknown): Promise<ActionResult> {
+  await requireRole("owner");
+  const parsed = deleteAliasSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, message: "הבקשה לא תקינה" };
+  const supabase = await createServerSupabase();
+  const { error } = await supabase.schema("app").from("cellcom_model_aliases").delete().eq("alias_key", parsed.data.aliasKey);
+  if (error) return { ok: false, message: GENERIC_ERROR };
+  revalidateCellcom();
+  return { ok: true };
+}
+
+// ───────────────────────── העלאת קובץ מלאי (בעלים) ─────────────────────────
+
+export type UploadStockResult = ActionResult<{ items: number; unmatched: number; skipped: number; snapshotDate: string }>;
+
+/**
+ * מעלה דוח מלאי סלקום: הדוח כפי שיורד מקומקס, או CSV. אותו קובץ לא נטען פעמיים.
+ * הצילום והשורות נכתבים בשתי קריאות; אם השורות נכשלות, הצילום נמחק.
+ */
+export async function uploadStock(formData: FormData): Promise<UploadStockResult> {
+  await requireRole("owner");
+  const file = formData.get("file");
+  if (!(file instanceof File) || file.size === 0) return { ok: false, message: "צריך לבחור קובץ" };
+  if (file.size > MAX_STOCK_FILE_BYTES) return { ok: false, message: "הקובץ גדול מדי לדוח מלאי של סלקום (עד 900KB). האם נבחר הקובץ הנכון?" };
+
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const decoded = decodeStockBytes(bytes);
+  if (!decoded.ok) return decoded;
+  const parsed = parseStockText(decoded.text);
+  if (!parsed.ok) return parsed;
+  const stock = parsed.stock;
+
+  const supabase = await createServerSupabase();
+  const [stores, models, aliases] = await Promise.all([
+    supabase.schema("mart").from("stores").select("id, comax_code").returns<Array<{ id: number; comax_code: number }>>(),
+    supabase.schema("app").from("cellcom_models").select("key").returns<Array<{ key: string }>>(),
+    supabase.schema("app").from("cellcom_model_aliases").select("alias_key, model_key").returns<Array<{ alias_key: string; model_key: string }>>(),
+  ]);
+  if (stores.error || models.error || aliases.error) return { ok: false, message: GENERIC_ERROR };
+
+  const storeByCode = new Map((stores.data ?? []).map((s) => [s.comax_code, s.id]));
+  const unknownWarehouses = [...new Set(stock.items.map((i) => i.warehouseCode).filter((code) => !storeByCode.has(code)))];
+  if (unknownWarehouses.length > 0) {
+    return {
+      ok: false,
+      message: `בקובץ יש מחסנים שלא מוגדרים במערכת: ${unknownWarehouses.join(", ")}. צריך להוסיף אותם בהגדרות ולהעלות שוב`,
+    };
+  }
+
+  const catalog = new Set((models.data ?? []).map((m) => m.key));
+  const aliasMap = new Map((aliases.data ?? []).map((a) => [a.alias_key, a.model_key]));
+  const snapshotDate = stock.snapshotDate ?? todayInIsrael();
+  if (snapshotDate > todayInIsrael()) return { ok: false, message: "תאריך הדוח בקובץ עתידי. כדאי לבדוק את הקובץ" };
+
+  const { data: snapshot, error: snapshotError } = await supabase
+    .schema("app")
+    .from("cellcom_stock_snapshots")
+    .insert({
+      snapshot_date: snapshotDate,
+      source_file: file.name.slice(0, 200) || "קובץ מלאי",
+      source_hash: createHash("sha256").update(bytes).digest("hex"),
+      total_qty: Math.max(0, stock.totalQty),
+      total_value: Math.max(0, stock.totalValue),
+    })
+    .select("id")
+    .single<{ id: number }>();
+  if (snapshotError) {
+    return {
+      ok: false,
+      message: snapshotError.code === UNIQUE_VIOLATION ? "הקובץ הזה כבר הועלה. אין צורך להעלות אותו שוב" : GENERIC_ERROR,
+    };
+  }
+
+  let unmatched = 0;
+  const rows = stock.items.map((item) => {
+    const match = matchModel(item.itemName, catalog, aliasMap);
+    if (match.modelKey === null) unmatched++;
+    return {
+      snapshot_id: snapshot.id,
+      store_id: storeByCode.get(item.warehouseCode),
+      sku: item.sku,
+      item_name: item.itemName,
+      model_key: match.modelKey,
+      qty: item.qty,
+      unit_price: item.unitPrice,
+    };
+  });
+  const { error: itemsError } = await supabase.schema("app").from("cellcom_stock_items").insert(rows);
+  if (itemsError) {
+    await supabase.schema("app").from("cellcom_stock_snapshots").delete().eq("id", snapshot.id);
+    return { ok: false, message: "שמירת שורות המלאי נכשלה, והקובץ לא נקלט. כדאי לנסות שוב" };
+  }
+
+  revalidateCellcom();
+  return { ok: true, items: rows.length, unmatched, skipped: stock.skippedRows, snapshotDate };
+}
