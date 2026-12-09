@@ -189,7 +189,10 @@ const settingsSchema = z.object({
   values: z.array(z.object({ key: z.string().max(80), value: z.number() })).min(1).max(SETTING_DEFS.length),
 });
 
-/** שמירת הגדרות הרכש. בעלים בלבד (וכך גם במסד). הגדרה שעוד לא קיימת במסד נוצרת. */
+/**
+ * שמירת הגדרות הרכש. בעלים בלבד (וכך גם במסד). כל ההגדרות נזרעות בהגירות; היצירה כאן
+ * היא הגנה בלבד, למקרה ששורה נמחקה, כדי שההודעה "הגדרה חסרה" תהיה ניתנת לתיקון מהמסך.
+ */
 export async function saveProcurementSettings(input: unknown): Promise<ActionResult> {
   await requireRole("owner");
   const parsed = settingsSchema.safeParse(input);

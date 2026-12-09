@@ -13,10 +13,11 @@ import {
   summarizeSuppliers,
   type ProductFacts,
 } from "./domain/suggestions";
-import type { OrderDetail, OrdersData, SettingsData, StuckData, SupplierSuggestionData, SuppliersToOrderData } from "./types";
+import type { ExcludedData, OrderDetail, OrdersData, SettingsData, StuckData, SupplierSuggestionData, SuppliersToOrderData } from "./types";
 
 const TODAY = "2026-12-09";
-const rows = SETTING_DEFS.filter((def) => def.key !== "procurement.velocity_window_days").map((def) => ({ key: def.key, value_number: def.fallback }));
+// כל שבע ההגדרות קיימות, כמו במסד אחרי ההגירות. ?view=missing מציג את המצב שבו אחת חסרה.
+const rows = SETTING_DEFS.map((def) => ({ key: def.key, value_number: def.fallback }));
 const resolved = resolveSettings(rows);
 const notes = { missingSettings: resolved.missing, truncated: false };
 
@@ -157,7 +158,27 @@ export function fixtureStuck(): StuckData {
   return { lines: paged.rows, page: 1, pages: 3, totals: stuckTotals(all), settings: resolved.settings, notes };
 }
 
-export function fixtureSettings(canEdit: boolean): SettingsData {
+/** פריטים שסומנו "לא להזמין יותר". empty: אף פריט לא סומן. */
+export function fixtureExcluded(empty = false): ExcludedData {
+  if (empty) return { items: [], truncated: false };
+  return {
+    items: [
+      { productId: 901, name: "טלפון לדוגמה, דגם שיצא מהמגוון", itemCode: "7290000000901", reason: "דגם שיצא מהמגוון", updatedAt: "2026-12-02T10:15:00+02:00" },
+      {
+        productId: 902,
+        name: "אביזר לדוגמה עם שם ארוך מאוד שנועד לבדוק מה קורה כשהשורה נשברת לשתיים או לשלוש שורות",
+        itemCode: "7290000000902",
+        reason: "מגיע מלקוחות בהחלפה ולא מספק, אז אין ממי להזמין אותו בכלל",
+        updatedAt: "2026-11-20T16:40:00+02:00",
+      },
+      { productId: 903, name: "כיסוי לדוגמה ישן", itemCode: null, reason: null, updatedAt: null },
+    ],
+    truncated: false,
+  };
+}
+
+/** missingWindow: המצב החריג שבו שורת חלון התצפית נמחקה מהמסד. */
+export function fixtureSettings(canEdit: boolean, missingWindow = false): SettingsData {
   return {
     canEdit,
     fields: SETTING_DEFS.map((def) => ({
@@ -167,7 +188,7 @@ export function fixtureSettings(canEdit: boolean): SettingsData {
       min: def.min,
       max: def.max,
       value: def.fallback,
-      isMissing: def.key === "procurement.velocity_window_days",
+      isMissing: missingWindow && def.key === "procurement.velocity_window_days",
       options: def.options ? [...def.options] : null,
     })),
   };

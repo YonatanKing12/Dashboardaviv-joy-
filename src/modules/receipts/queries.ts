@@ -21,7 +21,6 @@ import {
   RECEIPT_ALERT_COLUMNS,
   type ProductStoreStatsRow,
   type ReceiptAlertRow,
-  type ReceiptDecisionRow,
   type SettingRow,
   type StoreRow,
   type UserDirectoryRow,
@@ -71,7 +70,7 @@ export async function getTodayData(): Promise<TodayData> {
   const supabase = await createServerSupabase();
   const alerts = () => supabase.schema("app").from("receipt_alerts");
 
-  const [settingRows, stores, inWindow, stuckRes, pendingLines, pendingDecisions, users, anyLine] = await Promise.all([
+  const [settingRows, stores, inWindow, stuckRes, pendingLines, users, anyLine] = await Promise.all([
     loadSettings(supabase),
     loadStores(supabase),
     // בתוך החלון, מעל הסף, נשאר מלאי ואין החלטה. מי מהן כבר בימי ההתראה: נקבע ב-domain.
@@ -100,14 +99,6 @@ export async function getTodayData(): Promise<TodayData> {
       .order("decision_at", { ascending: true })
       .limit(FOLLOW_UP_LIMIT)
       .returns<ReceiptAlertRow[]>(),
-    supabase
-      .schema("app")
-      .from("receipt_decisions")
-      .select("id, receipt_line_id, action, qty, target_store_id, note, execution, created_by, created_at")
-      .eq("execution", "pending")
-      .order("created_at", { ascending: true })
-      .limit(FOLLOW_UP_LIMIT)
-      .returns<ReceiptDecisionRow[]>(),
     supabase.schema("app").from("user_directory").select("user_id, display_name").returns<UserDirectoryRow[]>(),
     alerts().select("receipt_line_id, as_of_date").limit(1).returns<Array<{ receipt_line_id: number; as_of_date: string }>>(),
   ]);
@@ -115,7 +106,6 @@ export async function getTodayData(): Promise<TodayData> {
   if (inWindow.error) fail("קריאת השורות שבתוך החלון", inWindow.error.message);
   if (stuckRes.error) fail("קריאת השורות שהחלון שלהן נסגר", stuckRes.error.message);
   if (pendingLines.error) fail("קריאת ההחלטות שממתינות", pendingLines.error.message);
-  if (pendingDecisions.error) fail("קריאת ההחלטות שממתינות", pendingDecisions.error.message);
   if (users.error) fail("קריאת שמות המשתמשים", users.error.message);
   if (anyLine.error) fail("קריאת הקליטות", anyLine.error.message);
 
@@ -130,18 +120,19 @@ export async function getTodayData(): Promise<TodayData> {
 
   const storeName = new Map(stores.map((store) => [store.id, store.name]));
   const userName = new Map((users.data ?? []).map((user) => [user.user_id, user.display_name]));
-  const decisionById = new Map((pendingDecisions.data ?? []).map((decision) => [decision.id, decision]));
 
   const followUps: FollowUp[] = (pendingLines.data ?? []).map(toLine).flatMap((line) => {
     if (!line.decision) return [];
-    const full = decisionById.get(line.decision.id);
+    // פרטי ההחלטה מגיעים מה-view עצמו (הגירה 0019), בלי קריאה נוספת לטבלת ההחלטות.
+    const { targetStoreId } = line.decision;
     return [
       {
         decisionId: line.decision.id,
         line,
         action: line.decision.action,
-        targetStoreName: full?.target_store_id != null ? (storeName.get(full.target_store_id) ?? null) : null,
-        note: full?.note ?? null,
+        targetStoreName: targetStoreId !== null ? (storeName.get(targetStoreId) ?? null) : null,
+        discountPct: line.decision.discountPct,
+        note: line.decision.note,
         decidedByName: line.decision.by ? (userName.get(line.decision.by) ?? null) : null,
         decidedAt: line.decision.at,
       },

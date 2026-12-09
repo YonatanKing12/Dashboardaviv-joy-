@@ -2,12 +2,14 @@ import Link from "next/link";
 import { cx } from "@/lib/cx";
 import { OrderView } from "@/modules/procurement/components/order-view";
 import { OrdersView } from "@/modules/procurement/components/orders-view";
+import { ExcludedList } from "@/modules/procurement/components/excluded-list";
 import { ProcurementNav, type ProcurementTab } from "@/modules/procurement/components/procurement-nav";
 import { SettingsForm } from "@/modules/procurement/components/settings-form";
 import { StuckView } from "@/modules/procurement/components/stuck-view";
 import { SupplierSuggestionView } from "@/modules/procurement/components/supplier-suggestion-view";
 import { SuppliersView } from "@/modules/procurement/components/suppliers-view";
 import {
+  fixtureExcluded,
   fixtureOrder,
   fixtureOrders,
   fixtureSettings,
@@ -16,7 +18,7 @@ import {
   fixtureSuppliers,
   fixtureSuppliersEmpty,
 } from "@/modules/procurement/fixtures";
-import { Page } from "@/ui";
+import { Page, Section } from "@/ui";
 import { AppShell } from "../../../_shell/app-shell";
 
 async function noop() {
@@ -24,7 +26,7 @@ async function noop() {
 }
 
 const BASE = "/dev/preview/procurement";
-const VIEWS = ["suppliers", "suggestion", "orders", "order", "stuck", "settings", "empty"] as const;
+const VIEWS = ["suppliers", "suggestion", "orders", "order", "stuck", "settings", "missing", "empty"] as const;
 type View = (typeof VIEWS)[number];
 
 const VIEW_LABELS: Record<View, string> = {
@@ -34,6 +36,7 @@ const VIEW_LABELS: Record<View, string> = {
   order: "הזמנה",
   stuck: "עודפים",
   settings: "הגדרות",
+  missing: "הגדרה חסרה",
   empty: "ריק",
 };
 
@@ -45,6 +48,7 @@ const TAB_OF: Record<View, ProcurementTab> = {
   order: "orders",
   stuck: "stuck",
   settings: "settings",
+  missing: "settings",
 };
 
 const VIEW_OF_TAB: Record<ProcurementTab, View> = { order: "suppliers", orders: "orders", stuck: "stuck", settings: "settings" };
@@ -84,7 +88,14 @@ export default async function ProcurementPreview({ searchParams }: { searchParam
         {view === "orders" ? <OrdersView data={fixtureOrders()} /> : null}
         {view === "order" ? <OrderView order={fixtureOrder()} /> : null}
         {view === "stuck" ? <StuckView data={fixtureStuck()} /> : null}
-        {view === "settings" ? <SettingsForm data={fixtureSettings(role === "owner")} /> : null}
+        {view === "settings" || view === "missing" ? (
+          <>
+            <SettingsForm data={fixtureSettings(role === "owner", view === "missing")} />
+            <Section title="פריטים שלא מזמינים יותר">
+              <ExcludedList data={fixtureExcluded(view === "missing")} />
+            </Section>
+          </>
+        ) : null}
       </Page>
     </AppShell>
   );

@@ -39,7 +39,7 @@ export function SettingsForm({ data }: { data: SettingsData }) {
     >
       {data.canEdit ? null : <p className="text-sm text-ink-muted">רק בעלים יכול לשנות את ההגדרות. כאן אפשר לראות לפי מה ההצעות מחושבות.</p>}
       {data.fields.map((field) => {
-        const hint = [field.unit, field.isMissing ? "עוד לא נשמר. מוצג הערך הרגיל." : null].filter(Boolean).join(". ");
+        const hint = [field.unit, field.isMissing ? "חסר במסד. מוצג הערך הרגיל, ושמירה תיצור אותו." : null].filter(Boolean).join(". ");
         return (
           <Field key={field.key} label={field.label} hint={hint}>
             {field.options ? (

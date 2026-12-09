@@ -1,4 +1,5 @@
-import { formatDateTime } from "@/lib/format";
+import Link from "next/link";
+import { formatDateTime, formatNumber } from "@/lib/format";
 import { BackLink, Button, ButtonLink, DataList, EmptyState, Page, Pager, Section, Select, type DataListColumn } from "@/ui";
 import { InfoIcon } from "@/ui/icons";
 import {
@@ -6,6 +7,8 @@ import {
   auditHref,
   auditWhat,
   auditWho,
+  hideEchoRows,
+  hidesEchoes,
   SYSTEM_ACTOR,
   type AuditFilters,
 } from "../domain/audit";
@@ -22,6 +25,9 @@ export function AuditScreen({ basePath, result, directory, filters }: AuditScree
   const listHref = `${basePath}/audit`;
   const names = new Map(directory.map((d) => [d.user_id, d.display_name]));
   const filtered = filters.actor !== null || filters.action !== "all";
+  // כל שינוי נרשם פעמיים: כפעולה עם משפט, וכ"שינוי של רשומה" מהטריגר. מציגים את הראשונה.
+  const shown = hidesEchoes(filters) ? hideEchoRows(result.rows) : { rows: result.rows, hidden: 0 };
+  const linkClass = "font-medium text-ink underline underline-offset-4";
 
   const columns: Array<DataListColumn<AuditRow>> = [
     { key: "what", header: "מה נעשה", primary: true, cell: (row) => auditWhat(row) },
@@ -59,15 +65,32 @@ export function AuditScreen({ basePath, result, directory, filters }: AuditScree
               ))}
             </Select>
           </div>
+          {filters.showAll ? <input type="hidden" name="all" value="1" /> : null}
           <Button type="submit" size="sm">
             סינון
           </Button>
         </form>
+        {shown.hidden > 0 ? (
+          <p className="max-w-prose text-sm text-ink-muted">
+            {shown.hidden === 1 ? "שורה אחת מוסתרת" : <><span className="num">{formatNumber(shown.hidden)}</span> שורות מוסתרות</>} בעמוד הזה: רישום אוטומטי של אותם שינויים שכבר מופיעים כאן במשפט.{" "}
+            <Link href={auditHref(listHref, { ...filters, showAll: true }, filters.page)} className={linkClass}>
+              הצגת הכול
+            </Link>
+          </p>
+        ) : null}
+        {filters.showAll ? (
+          <p className="max-w-prose text-sm text-ink-muted">
+            מוצגות כל השורות, כולל הרישום האוטומטי של כל שינוי, ולכן חלק מהשינויים מופיעים פעמיים.{" "}
+            <Link href={auditHref(listHref, { ...filters, showAll: false }, filters.page)} className={linkClass}>
+              הסתרת הכפילויות
+            </Link>
+          </p>
+        ) : null}
 
         <DataList
           caption="יומן פעולות"
           columns={columns}
-          rows={result.rows}
+          rows={shown.rows}
           rowKey={(row) => String(row.id)}
           empty={
             <EmptyState

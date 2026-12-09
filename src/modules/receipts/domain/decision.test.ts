@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   allowedActions,
-  composeNote,
+  DUPLICATE_DECISION_MESSAGE,
+  isDuplicateOpenDecision,
   decisionText,
   rankTransferTargets,
   validateDecision,
@@ -35,7 +36,7 @@ describe("validateDecision", () => {
   it("החזרה לספק בתוך החלון", () => {
     expect(validateDecision({ action: "return_to_supplier" }, context())).toEqual({
       ok: true,
-      decision: { action: "return_to_supplier", targetStoreId: null, note: null },
+      decision: { action: "return_to_supplier", targetStoreId: null, discountPct: null, note: null },
     });
   });
   it("החזרה לספק אחרי שהחלון נסגר נדחית בהודעה ברורה", () => {
@@ -54,12 +55,12 @@ describe("validateDecision", () => {
     expect(validateDecision({ action: "transfer", targetStoreId: 9 }, context()).ok).toBe(false);
     expect(validateDecision({ action: "transfer", targetStoreId: 2 }, context())).toEqual({
       ok: true,
-      decision: { action: "transfer", targetStoreId: 2, note: null },
+      decision: { action: "transfer", targetStoreId: 2, discountPct: null, note: null },
     });
   });
   it("סניף יעד נשמר רק בהעברה", () => {
     const result = validateDecision({ action: "keep", targetStoreId: 2 }, context());
-    expect(result).toEqual({ ok: true, decision: { action: "keep", targetStoreId: null, note: null } });
+    expect(result).toEqual({ ok: true, decision: { action: "keep", targetStoreId: null, discountPct: null, note: null } });
   });
   it("הנחה דורשת אחוז שלם בין 1 ל-99", () => {
     for (const discountPct of [null, 0, 100, 12.5, -5, Number.NaN]) {
@@ -67,7 +68,7 @@ describe("validateDecision", () => {
     }
     expect(validateDecision({ action: "discount", discountPct: 15, note: " לסוף שבוע " }, context())).toEqual({
       ok: true,
-      decision: { action: "discount", targetStoreId: null, note: "הנחה של 15%. לסוף שבוע" },
+      decision: { action: "discount", targetStoreId: null, discountPct: 15, note: "לסוף שבוע" },
     });
   });
   it("הנחה והעברה אפשריות גם אחרי שהחלון נסגר", () => {
@@ -81,11 +82,29 @@ describe("validateDecision", () => {
   });
 });
 
-describe("composeNote", () => {
-  it("הערה ריקה היא null; אחוז ההנחה נכנס רק בהנחה", () => {
-    expect(composeNote("keep", null, "   ")).toBeNull();
-    expect(composeNote("discount", 10, "")).toBe("הנחה של 10%");
-    expect(composeNote("transfer", 10, "דחוף")).toBe("דחוף");
+describe("אחוז ההנחה וההערה נשמרים בנפרד", () => {
+  it("הערה ריקה היא null; האחוז נשמר רק בהנחה", () => {
+    expect(validateDecision({ action: "keep", discountPct: 10, note: "   " }, context())).toEqual({
+      ok: true,
+      decision: { action: "keep", targetStoreId: null, discountPct: null, note: null },
+    });
+    expect(validateDecision({ action: "discount", discountPct: 10, note: "" }, context())).toEqual({
+      ok: true,
+      decision: { action: "discount", targetStoreId: null, discountPct: 10, note: null },
+    });
+    expect(validateDecision({ action: "transfer", targetStoreId: 3, discountPct: 10, note: "דחוף" }, context())).toEqual({
+      ok: true,
+      decision: { action: "transfer", targetStoreId: 3, discountPct: null, note: "דחוף" },
+    });
+  });
+});
+
+describe("isDuplicateOpenDecision", () => {
+  it("מזהה רק הפרה של ייחודיות", () => {
+    expect(isDuplicateOpenDecision({ code: "23505" })).toBe(true);
+    expect(isDuplicateOpenDecision({ code: "42501" })).toBe(false);
+    expect(isDuplicateOpenDecision(null)).toBe(false);
+    expect(DUPLICATE_DECISION_MESSAGE).toContain("כבר החליט");
   });
 });
 
@@ -131,5 +150,8 @@ describe("decisionText", () => {
     expect(decisionText("transfer", "סניף ב")).toBe("העברה לסניף ב");
     expect(decisionText("transfer", null)).toBe("העברה לסניף");
     expect(decisionText("return_to_supplier", null)).toBe("החזרה לספק");
+    expect(decisionText("discount", null, 15)).toBe("הנחה של 15%");
+    expect(decisionText("discount", null)).toBe("הנחה");
+    expect(decisionText("keep", null, 15)).toBe("ראיתי, משאיר");
   });
 });

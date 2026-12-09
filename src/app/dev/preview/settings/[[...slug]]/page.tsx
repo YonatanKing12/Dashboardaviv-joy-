@@ -10,14 +10,18 @@ import { UserEditScreen, UserNewScreen, UsersScreen } from "@/modules/settings/c
 import { parseAuditFilters } from "@/modules/settings/domain/audit";
 import { summarizeDataStatus } from "@/modules/settings/domain/data-status";
 import { cleanSearch } from "@/modules/settings/domain/employees";
+import { accountInfoById, pendingAccounts } from "@/modules/settings/domain/users";
 import { buildAreas, buildAttention } from "@/modules/settings/domain/overview";
 import {
   FIXTURE_ACTOR_ID,
   FIXTURE_NOW,
+  fixtureAccounts,
+  fixtureAccountsNoPending,
   fixtureAudit,
   fixtureDirectory,
   fixtureEmployees,
-  fixturePending,
+  fixtureRuns,
+  fixtureRunsRunning,
   fixtureSettings,
   fixtureStatusFailed,
   fixtureStatusOk,
@@ -45,7 +49,9 @@ async function fakeFail(): Promise<ActionResult> {
 
 /**
  * תצוגה מקדימה של כל עמודי ההגדרות עם נתוני דוגמה, בלי מסד ובלי כניסה.
- * אותם רכיבים של העמודים האמיתיים. מצבים: ?state=empty, ?state=failed, ?state=pending, ?state=error
+ * אותם רכיבים של העמודים האמיתיים. מצבים: ?state=empty, ?state=failed, ?state=error,
+ * ?state=nopending (אין ממתינים לאישור), ?state=noaccounts (רשימת החשבונות לא נטענה),
+ * ?state=running (ריצה באמצע). ביומן: ?all=1 מציג גם את השורות הכפולות.
  */
 export default async function SettingsPreview({
   params,
@@ -59,7 +65,11 @@ export default async function SettingsPreview({
   const empty = query.state === "empty";
   const action = query.state === "error" ? fakeFail : fakeSave;
   const status = query.state === "failed" ? fixtureStatusFailed : fixtureStatusOk;
-  const pending = query.state === "pending" ? fixturePending : null;
+  // null: הקריאה ל-list_auth_accounts נכשלה. אחרת הרשימה, עם או בלי ממתינים.
+  const accounts =
+    query.state === "noaccounts" ? null : query.state === "nopending" ? fixtureAccountsNoPending : fixtureAccounts;
+  const pending = accounts === null ? null : pendingAccounts(accounts);
+  const runs = query.state === "running" ? fixtureRunsRunning : fixtureRuns;
 
   let screen: ReactNode;
   if (!area) {
@@ -73,7 +83,7 @@ export default async function SettingsPreview({
       />
     );
   } else if (area === "users" && !item) {
-    screen = <UsersScreen basePath={BASE} users={fixtureUsers} stores={fixtureStores} pending={pending} />;
+    screen = <UsersScreen basePath={BASE} users={fixtureUsers} stores={fixtureStores} accounts={accounts} pending={pending} />;
   } else if (area === "users" && item === "new") {
     screen = (
       <UserNewScreen
@@ -97,6 +107,7 @@ export default async function SettingsPreview({
         stores={fixtureStores}
         employees={fixtureEmployees}
         actorId={FIXTURE_ACTOR_ID}
+        account={accounts === null ? null : (accountInfoById(accounts).get(user.user_id) ?? null)}
         action={action}
       />
     );
@@ -147,7 +158,7 @@ export default async function SettingsPreview({
       />
     );
   } else if (area === "data") {
-    screen = <DataStatusScreen basePath={BASE} status={empty ? null : status} now={FIXTURE_NOW} />;
+    screen = <DataStatusScreen basePath={BASE} status={empty ? null : status} runs={empty ? [] : runs} now={FIXTURE_NOW} />;
   } else if (area === "general") {
     screen = <GeneralScreen basePath={BASE} settings={empty ? [] : fixtureSettings} action={action} />;
   } else {

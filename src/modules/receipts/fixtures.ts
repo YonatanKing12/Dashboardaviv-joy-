@@ -17,6 +17,7 @@ const SETTING_ROWS = [
   { key: "receipts.return_window_days", value_number: WINDOW_DAYS },
   { key: "receipts.alert_days_before", value_number: ALERT_DAYS },
   { key: "receipts.min_unit_cost", value_number: 1000 },
+  { key: "receipts.min_sold_pct", value_number: 100 },
 ];
 
 export const fixtureSettings: ReceiptSettings = readSettings(SETTING_ROWS);
@@ -50,7 +51,15 @@ type Seed = {
   sold: number;
   /** תאריך החזרה שנקבע ידנית, בימים מהיום. */
   overrideIn?: number;
-  decision?: { id: number; action: DecisionAction; execution: DecisionExecution; daysAgo: number };
+  decision?: {
+    id: number;
+    action: DecisionAction;
+    execution: DecisionExecution;
+    daysAgo: number;
+    target?: number;
+    discountPct?: number;
+    note?: string;
+  };
 };
 
 const SEEDS: Seed[] = [
@@ -82,9 +91,9 @@ const SEEDS: Seed[] = [
   { line: 124, receipt: 19, supplier: "ספק לדוגמה ב", store: 5, product: "בקר משחק לדוגמה, מהדורת אספנים", age: 22, cost: 1050, received: 1, sold: 0 },
   { line: 125, receipt: 20, supplier: "ספק לדוגמה ג", store: 3, product: "מקרן לדוגמה", age: 16, cost: 2750, received: 1, sold: 0 },
   // החלטות
-  { line: 131, receipt: 21, supplier: "ספק לדוגמה א", store: 1, product: "סאונדבר לדוגמה", age: 15, cost: 2100, received: 3, sold: 1, decision: { id: 901, action: "return_to_supplier", execution: "pending", daysAgo: 2 } },
-  { line: 132, receipt: 22, supplier: "ספק לדוגמה ב", store: 2, product: "רחפן לדוגמה", age: 19, cost: 3400, received: 2, sold: 0, decision: { id: 902, action: "transfer", execution: "pending", daysAgo: 1 } },
-  { line: 133, receipt: 22, supplier: "ספק לדוגמה ב", store: 2, product: "משקפי מציאות מדומה לדוגמה", age: 19, cost: 1890, received: 2, sold: 2, decision: { id: 903, action: "discount", execution: "pending", daysAgo: 5 } },
+  { line: 131, receipt: 21, supplier: "ספק לדוגמה א", store: 1, product: "סאונדבר לדוגמה", age: 15, cost: 2100, received: 3, sold: 1, decision: { id: 901, action: "return_to_supplier", execution: "pending", daysAgo: 2, note: "תואם עם הספק בטלפון, האיסוף ביום ראשון" } },
+  { line: 132, receipt: 22, supplier: "ספק לדוגמה ב", store: 2, product: "רחפן לדוגמה", age: 19, cost: 3400, received: 2, sold: 0, decision: { id: 902, action: "transfer", execution: "pending", daysAgo: 1, target: 4 } },
+  { line: 133, receipt: 22, supplier: "ספק לדוגמה ב", store: 2, product: "משקפי מציאות מדומה לדוגמה", age: 19, cost: 1890, received: 2, sold: 2, decision: { id: 903, action: "discount", execution: "pending", daysAgo: 5, discountPct: 15, note: "עד סוף החודש" } },
   { line: 134, receipt: 23, supplier: "ספק לדוגמה ג", store: 4, product: "מדפסת לדוגמה", age: 40, cost: 1300, received: 2, sold: 1, decision: { id: 904, action: "keep", execution: "done", daysAgo: 28 } },
 ];
 
@@ -120,6 +129,10 @@ function toRow(seed: Seed): ReceiptAlertRow {
     decision_execution: seed.decision?.execution ?? null,
     decision_by: seed.decision ? "user-1" : null,
     decision_at: seed.decision ? `${day(-seed.decision.daysAgo)}T09:30:00Z` : null,
+    decision_target_store_id: seed.decision?.target ?? null,
+    decision_note: seed.decision?.note ?? null,
+    decision_qty: null,
+    decision_discount_pct: seed.decision?.discountPct ?? null,
   };
 }
 
@@ -136,22 +149,16 @@ const SALES: StoreSales[] = [
   { productId: 122, storeId: 6, sold30d: 3, sold90d: 5, stockQty: 1 },
 ];
 
-const NOTES: Record<number, { target?: number; note?: string }> = {
-  901: { note: "תואם עם הספק בטלפון, האיסוף ביום ראשון" },
-  902: { target: 4 },
-  903: { note: "הנחה של 15%" },
-};
-
 function followUps(): FollowUp[] {
   return LINES.filter((line) => line.status === "decided_pending" && line.decision).map((line) => {
     const decision = line.decision as NonNullable<ReceiptLine["decision"]>;
-    const extra = NOTES[decision.id] ?? {};
     return {
       decisionId: decision.id,
       line,
       action: decision.action,
-      targetStoreName: extra.target ? storeName(extra.target) : null,
-      note: extra.note ?? null,
+      targetStoreName: decision.targetStoreId !== null ? storeName(decision.targetStoreId) : null,
+      discountPct: decision.discountPct,
+      note: decision.note,
       decidedByName: decision.id === 903 ? null : "משתמש לדוגמה",
       decidedAt: decision.at,
     };

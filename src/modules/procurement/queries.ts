@@ -25,6 +25,7 @@ import {
   type ProductFacts,
 } from "./domain/suggestions";
 import type {
+  ExcludedData,
   OfferView,
   OrderDetail,
   OrdersData,
@@ -42,7 +43,7 @@ import type {
 
 const PRODUCT_COLUMNS =
   "product_id, product_name, item_code, department_name, product_is_active, stock_qty, stock_value, " +
-  "sold_30d, sold_60d, sold_90d, last_sale_date, first_receipt_date, last_unit_cost, last_supplier_id, last_supplier_name";
+  "sold_30d, sold_60d, sold_90d, last_sale_date, first_receipt_date, last_unit_cost, last_supplier_id, last_supplier_name, is_pseudo";
 
 const FETCH_PAGE = 1000;
 /** תקרת בטיחות לשליפה אחת. בקטלוג יש כ-9,700 פריטים; מעבר לזה משהו לא תקין והמסך מודיע. */
@@ -93,7 +94,8 @@ type ProductFilter = {
 async function fetchProducts(supabase: SupabaseClient, filter: ProductFilter): Promise<{ products: ProductFacts[]; truncated: boolean }> {
   const products: ProductFacts[] = [];
   for (let from = 0; from < MAX_ROWS; from += FETCH_PAGE) {
-    let query = supabase.schema("mart").from("product_overview").select(PRODUCT_COLUMNS);
+    // פריטי דמה (פריטים חשבונאיים, למשל טרייד-אין) אינם סחורה: לא מזמינים אותם והם אינם עודף.
+    let query = supabase.schema("mart").from("product_overview").select(PRODUCT_COLUMNS).eq("is_pseudo", false);
     query = filter.scope === "sold" ? query.gt("sold_90d", 0).eq("product_is_active", true) : query.gt("stock_qty", 0);
     if (filter.supplierId === null) query = query.is("last_supplier_id", null);
     else if (filter.supplierId !== undefined) query = query.eq("last_supplier_id", filter.supplierId);
@@ -376,5 +378,49 @@ export async function getProcurementSettings(): Promise<SettingsData> {
         options: def.options ? [...def.options] : null,
       };
     }),
+  };
+}
+
+export const EXCLUDED_LIMIT = 200;
+
+/** הפריטים שסומנו "לא להזמין יותר", האחרונים קודם. מכאן מחזירים פריט להצעות. */
+export async function getExcludedProducts(): Promise<ExcludedData> {
+  await requireModule("procurement");
+  const supabase = await createServerSupabase();
+  const { data, error } = await supabase
+    .schema("app")
+    .from("product_settings")
+    .select("product_id, exclude_reason, updated_at")
+    .eq("exclude_from_procurement", true)
+    .order("updated_at", { ascending: false })
+    .order("product_id")
+    .limit(EXCLUDED_LIMIT + 1);
+  if (error) throw new Error(`טעינת הפריטים שסומנו "לא להזמין" נכשלה: ${error.message}`);
+  const rows = (data ?? []) as Array<{ product_id: number; exclude_reason: string | null; updated_at: string | null }>;
+  const shown = rows.slice(0, EXCLUDED_LIMIT);
+  if (shown.length === 0) return { items: [], truncated: false };
+
+  const products = await supabase
+    .schema("mart")
+    .from("products")
+    .select("id, name, item_code")
+    .in(
+      "id",
+      shown.map((row) => row.product_id),
+    );
+  if (products.error) throw new Error(`טעינת שמות הפריטים נכשלה: ${products.error.message}`);
+  const byId = new Map(
+    ((products.data ?? []) as Array<{ id: number; name: string; item_code: string | null }>).map((product) => [product.id, product]),
+  );
+
+  return {
+    items: shown.map((row) => ({
+      productId: row.product_id,
+      name: byId.get(row.product_id)?.name ?? `פריט ${row.product_id}`,
+      itemCode: byId.get(row.product_id)?.item_code ?? null,
+      reason: row.exclude_reason,
+      updatedAt: row.updated_at,
+    })),
+    truncated: rows.length > EXCLUDED_LIMIT,
   };
 }

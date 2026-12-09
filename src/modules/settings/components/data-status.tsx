@@ -1,8 +1,8 @@
 import { cx } from "@/lib/cx";
-import { formatDate, formatDateTime } from "@/lib/format";
+import { formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { BackLink, Badge, Notice, Page, Section, Stat, StatGroup } from "@/ui";
-import { dataDomains, summarizeDataStatus } from "../domain/data-status";
-import type { DataStatusRow } from "../types";
+import { dataDomains, describeIngestRun, summarizeDataStatus } from "../domain/data-status";
+import type { DataStatusRow, IngestRunRow } from "../types";
 
 const HEADLINE_TONES = {
   positive: "text-accent",
@@ -11,9 +11,68 @@ const HEADLINE_TONES = {
   neutral: "text-ink",
 } as const;
 
-type DataStatusScreenProps = { basePath: string; status: DataStatusRow | null; now: Date };
+const RUN_BADGE = { positive: "positive", warning: "warning", danger: "danger", neutral: "neutral" } as const;
 
-export function DataStatusScreen({ basePath, status, now }: DataStatusScreenProps) {
+/** 14 הריצות האחרונות: מתי, איך נגמרה, כמה שורות. השאר מאחורי "פרטים". */
+function RecentRuns({ runs }: { runs: IngestRunRow[] }) {
+  if (runs.length === 0) {
+    return <p className="max-w-prose text-ink-muted">עוד לא הייתה אף ריצה. הראשונה תופיע כאן אחרי הלילה הראשון.</p>;
+  }
+  return (
+    <ul className="flex max-w-prose flex-col divide-y divide-line border-y border-line">
+      {runs.map((row) => {
+        const run = describeIngestRun(row, { day: formatDate, count: formatNumber });
+        return (
+          <li key={run.id} className="flex flex-col py-3">
+            <div className="flex items-center justify-between gap-3">
+              <span className="num text-ink">{formatDateTime(run.startedAt)}</span>
+              <Badge tone={RUN_BADGE[run.tone]}>{run.outcome}</Badge>
+            </div>
+            <p className="text-sm text-ink-muted">
+              {run.rows === null ? (
+                "עוד רצה, אין עדיין מספר שורות"
+              ) : (
+                <>
+                  <span className="num">{formatNumber(run.rows)}</span> שורות נכנסו למערכת
+                </>
+              )}
+            </p>
+            <details className="group">
+              <summary className="inline-flex min-h-touch cursor-pointer items-center text-sm font-medium text-ink-muted underline underline-offset-4 hover:text-ink">
+                פרטים
+              </summary>
+              <dl className="flex flex-col gap-1.5 pb-2 text-sm">
+                {run.details.map((detail) => (
+                  <div key={detail.label} className="flex justify-between gap-4">
+                    <dt className="text-ink-muted">{detail.label}</dt>
+                    <dd className="num text-end text-ink">{detail.value}</dd>
+                  </div>
+                ))}
+                {run.rawError ? (
+                  <div className="flex flex-col gap-1 pt-1">
+                    <dt className="text-ink-muted">הודעת השגיאה, כפי שנרשמה. למי שמתחזק את המערכת:</dt>
+                    <dd dir="ltr" className="rounded-md bg-sunken px-3 py-2 text-start font-mono text-xs break-words whitespace-pre-wrap text-ink">
+                      {run.rawError}
+                    </dd>
+                  </div>
+                ) : null}
+              </dl>
+            </details>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+type DataStatusScreenProps = {
+  basePath: string;
+  status: DataStatusRow | null;
+  /** הריצות האחרונות, מהחדשה לישנה. null: הרשימה לא נטענה. */
+  runs: IngestRunRow[] | null;
+  now: Date;
+};
+export function DataStatusScreen({ basePath, status, runs, now }: DataStatusScreenProps) {
   const summary = summarizeDataStatus(status, now);
   const domains = dataDomains(status);
   const waiting = status?.unclassified_stores ?? 0;
@@ -75,6 +134,13 @@ export function DataStatusScreen({ basePath, status, now }: DataStatusScreenProp
         <p className="max-w-prose text-sm text-ink-muted">
           הנתונים נטענים מקומקס פעם בלילה. תעודות כניסה לא מגיעות כל יום, ולכן התאריך שלהן יכול להיות מוקדם יותר.
         </p>
+      </Section>
+      <Section title="הריצות האחרונות">
+        {runs === null ? (
+          <p className="max-w-prose text-ink-muted">רשימת הריצות לא נטענה. נסה לרענן את העמוד.</p>
+        ) : (
+          <RecentRuns runs={runs} />
+        )}
       </Section>
     </Page>
   );

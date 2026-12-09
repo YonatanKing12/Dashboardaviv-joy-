@@ -8,7 +8,8 @@
  *
  * אין כאן יצירה של חשבון כניסה ואין שום נגיעה בסיסמאות: שתיהן דורשות את מפתח
  * השירות, שמותר רק במשימות המתוזמנות (ARCHITECTURE 5.4). המסך רק נותן גישה
- * (שורה ב-app.app_users) לחשבון שכבר קיים במערכת הכניסה.
+ * (שורה ב-app.app_users) לחשבון שכבר קיים במערכת הכניסה. מי קיים שם ועוד מחכה
+ * נקרא ב-queries.ts דרך app.list_auth_accounts().
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
@@ -49,6 +50,8 @@ const employeeSchema = z.object({
   jobRole: z.string().refine(isJobRole),
   storeId: nullableId,
   isActive: z.boolean(),
+  hiredOn: z.string().max(10).nullish(),
+  leftOn: z.string().max(10).nullish(),
 });
 const storeSchema = z.object({
   storeId: id,
@@ -250,22 +253,26 @@ export async function saveEmployee(input: unknown): Promise<ActionResult> {
   if (stores.error || !stores.data) return LOAD_FAILED;
 
   const check = checkEmployeeDraft(
-    { ...parsed.data, jobRole: parsed.data.jobRole as JobRole },
+    {
+      ...parsed.data,
+      jobRole: parsed.data.jobRole as JobRole,
+      hiredOn: parsed.data.hiredOn ?? null,
+      leftOn: parsed.data.leftOn ?? null,
+    },
     stores.data.map((s) => s.id),
   );
   if (!check.ok) return check;
   const { draft } = check;
 
-  // חסר בסכמה: mart.employees אינו חושף hired_on ו-left_on, והפונקציה דורסת אותם
-  // בכל שמירה. עד שה-view יורחב נשלח null, כלומר שמירה מהמסך מוחקת את שני התאריכים.
+  // תאריך שנשלח ריק משאיר את מה ששמור (הגירה 0021). אי אפשר לרוקן תאריך דרך הפונקציה.
   const { data: savedId, error } = await supabase.schema("app").rpc("save_employee", {
     p_employee_id: parsed.data.employeeId,
     p_full_name: draft.fullName,
     p_job_role: draft.jobRole,
     p_store_id: draft.storeId,
     p_is_active: draft.isActive,
-    p_hired_on: null,
-    p_left_on: null,
+    p_hired_on: draft.hiredOn,
+    p_left_on: draft.leftOn,
   });
   if (error) return { ok: false, message: explainDbError(error) };
 

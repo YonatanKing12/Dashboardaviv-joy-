@@ -4,10 +4,12 @@
  *   receipts.return_window_days   חלון ההחזרה, בימים מיום הכניסה (אושר: 14)
  *   receipts.alert_days_before    כמה ימים לפני סוף החלון מתריעים (אושר: 3)
  *   receipts.min_unit_cost        סף עלות היחידה (אושר: 1,000 ₪)
- *   receipts.min_sold_pct         אחוז המכירה שמתחתיו מתריעים. שאלה פתוחה מול בעל המערכת,
- *                                 ולכן אין לה עדיין שורה בהגירה. עד שתהיה, 100: כל מה שנשאר.
+ *   receipts.min_sold_pct         אחוז המכירה שמתחתיו מתריעים. נזרע כ-100 (הגירה 0019): כל מה
+ *                                 שנשאר. הערך עצמו עדיין שאלה פתוחה מול בעל המערכת.
  *
  * שלושת הראשונים נקראים גם ב-view במסד. אם אחד מהם חסר, אין כאן ערך חלופי: המסך אומר שחסר.
+ * לאחוז המכירה יש ברירת מחדל בקוד (100) רק כהגנה, למקרה שהשורה נמחקה.
+ * ארבעתם נשמרים יחד ב-app.save_receipt_settings, שגם אוכפת שההתראה קצרה מהחלון.
  */
 import { DEFAULT_MIN_SOLD_PCT } from "./receipt-status";
 
@@ -20,20 +22,12 @@ export const SETTING_KEYS = {
 
 export type SettingName = keyof typeof SETTING_KEYS;
 
-/** מה שנכתב למסד כשיוצרים את שורת אחוז המכירה בפעם הראשונה. */
-export const MIN_SOLD_PCT_DEFINITION = {
-  label: "אחוז מכירה שמתחתיו מתריעים. 100 = כל שורה שנשארה ממנה יחידה",
-  unit: "%",
-  min: 0,
-  max: 100,
-} as const;
-
 export type ReceiptSettings = {
   returnWindowDays: number | null;
   alertDaysBefore: number | null;
   minUnitCost: number | null;
   minSoldPct: number;
-  /** האם לאחוז המכירה יש שורה במסד, או שזו ברירת המחדל. */
+  /** האם לאחוז המכירה יש שורה במסד. false רק אם השורה נמחקה, ואז הערך הוא ברירת המחדל. */
   minSoldPctStored: boolean;
 };
 

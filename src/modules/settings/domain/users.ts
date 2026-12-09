@@ -8,7 +8,8 @@
  * 3. עובד מקושר למשתמש אחד לכל היותר (UNIQUE על employee_id).
  * 4. חייב להישאר בעלים פעיל אחד לפחות (טריגר guard_last_owner).
  * 5. בעלים ומנהל חייבים אימות דו-שלבי; בלי זה המסד לא מחזיר להם דבר
- *    (app.session_is_trusted). המסך רק מציג את הדרישה, הוא לא אוכף אותה.
+ *    (app.session_is_trusted). המסך מציג את הדרישה ואם האדם הפעיל אותו בפועל
+ *    (app.list_auth_accounts, הגירה 0021); הוא לא אוכף אותה.
  * 6. בחירה של המודול, לא כלל מהמסמכים: משתמש לא משנה את התפקיד של עצמו ולא משבית
  *    את עצמו, גם כשיש בעלים נוסף. כך אי אפשר לנעול את עצמך בטעות.
  * 7. בחירה של המודול: לבעלים ולרכש לא נשמר סניף, כי הם רואים את כל הרשת.
@@ -146,12 +147,47 @@ export function sortUsers<T extends UserLike>(users: readonly T[]): T[] {
 }
 
 /**
- * מה לומר על אימות דו-שלבי. המסך לא יודע אם המשתמש כבר הפעיל אותו (הנתון
- * נמצא במערכת הכניסה ואינו נחשף), ולכן הוא מציג רק את הדרישה. מי חייב נקבע במקום
- * אחד, lib/auth/roles (requiresMfa), והקורא מעביר את התשובה.
+ * מה לומר על אימות דו-שלבי. מי חייב נקבע במקום אחד, lib/auth/roles (requiresMfa),
+ * והקורא מעביר את התשובה. verified: האם האדם הפעיל אותו בפועל, לפי מערכת הכניסה
+ * (app.list_auth_accounts); null כשהנתון לא זמין, ואז מוצגת רק הדרישה.
  */
-export function mfaNote(required: boolean): string {
-  return required
-    ? "חובה. בלי אימות דו-שלבי המערכת לא מציגה לו שום נתון."
-    : "לא חובה לתפקיד הזה.";
+export function mfaNote(required: boolean, verified: boolean | null = null): string {
+  if (verified === true) return required ? "הופעל. חובה לתפקיד הזה." : "הופעל, אף שאינו חובה לתפקיד הזה.";
+  if (verified === false) {
+    return required
+      ? "עוד לא הופעל. חובה לתפקיד הזה: עד שיפעיל, המערכת לא מציגה לו שום נתון."
+      : "לא הופעל. לא חובה לתפקיד הזה.";
+  }
+  return required ? "חובה. בלי אימות דו-שלבי המערכת לא מציגה לו שום נתון." : "לא חובה לתפקיד הזה.";
+}
+
+type AccountLike = {
+  user_id: string;
+  email: string | null;
+  created_at: string | null;
+  last_sign_in_at: string | null;
+  has_verified_mfa: boolean;
+  has_app_user: boolean;
+};
+
+/** מי נרשם במערכת הכניסה ועוד לא קיבל גישה, מהחדש לישן. */
+export function pendingAccounts(
+  accounts: readonly AccountLike[],
+): Array<{ user_id: string; email: string | null; created_at: string | null }> {
+  return accounts
+    .filter((account) => !account.has_app_user)
+    .map((account) => ({ user_id: account.user_id, email: account.email, created_at: account.created_at }))
+    .sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""));
+}
+
+/** מה שמערכת הכניסה יודעת על כל חשבון, לפי מזהה המשתמש. */
+export function accountInfoById(
+  accounts: readonly AccountLike[],
+): Map<string, { email: string | null; hasVerifiedMfa: boolean; lastSignInAt: string | null }> {
+  return new Map(
+    accounts.map((account) => [
+      account.user_id,
+      { email: account.email, hasVerifiedMfa: account.has_verified_mfa, lastSignInAt: account.last_sign_in_at },
+    ]),
+  );
 }

@@ -57,7 +57,7 @@ export function FollowUpList({ items, doneAction, cancelAction }: Props) {
             className="flex flex-col gap-3 border-b border-line py-4 first:pt-0 last:border-b-0 md:flex-row md:items-center md:justify-between md:gap-6"
           >
             <div className="flex min-w-0 flex-col gap-1">
-              <p className="font-medium text-ink">{decisionText(item.action, item.targetStoreName)}</p>
+              <p className="font-medium text-ink">{decisionText(item.action, item.targetStoreName, item.discountPct)}</p>
               <p className="text-sm text-ink [overflow-wrap:anywhere]">
                 {item.line.productName}
                 {item.line.qtyRemaining > 0 ? (
@@ -88,7 +88,7 @@ export function FollowUpList({ items, doneAction, cancelAction }: Props) {
                 loading={busy}
                 disabled={pending}
                 onClick={() => run(item, "done")}
-                aria-label={`בוצע: ${decisionText(item.action, item.targetStoreName)}, ${item.line.productName}`}
+                aria-label={`בוצע: ${decisionText(item.action, item.targetStoreName, item.discountPct)}, ${item.line.productName}`}
               >
                 בוצע
               </Button>

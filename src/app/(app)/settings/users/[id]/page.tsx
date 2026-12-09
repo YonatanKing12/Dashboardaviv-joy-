@@ -4,8 +4,8 @@ import { requireModule } from "@/lib/auth";
 import { updateUser } from "@/modules/settings/actions";
 import { LoadError } from "@/modules/settings/components/parts";
 import { UserEditScreen } from "@/modules/settings/components/users";
-import { isAccountId } from "@/modules/settings/domain/users";
-import { getEmployeeOptions, getStores, getUsers } from "@/modules/settings/queries";
+import { accountInfoById, isAccountId } from "@/modules/settings/domain/users";
+import { getAuthAccounts, getEmployeeOptions, getStores, getUsers } from "@/modules/settings/queries";
 import { Page } from "@/ui";
 
 export const metadata: Metadata = { title: "משתמש" };
@@ -15,7 +15,12 @@ export default async function UserEditPage({ params }: { params: Promise<{ id: s
   const { id } = await params;
   if (!isAccountId(id)) notFound();
 
-  const [users, stores, employees] = await Promise.all([getUsers(), getStores(), getEmployeeOptions()]);
+  const [users, stores, employees, accounts] = await Promise.all([
+    getUsers(),
+    getStores(),
+    getEmployeeOptions(),
+    getAuthAccounts(),
+  ]);
   const failed = [users, stores, employees].find((r) => !r.ok);
   if (!users.ok || !stores.ok || !employees.ok) {
     return (
@@ -36,6 +41,7 @@ export default async function UserEditPage({ params }: { params: Promise<{ id: s
       stores={stores.data}
       employees={employees.data}
       actorId={actor.id}
+      account={accounts === null ? null : (accountInfoById(accounts).get(user.user_id) ?? null)}
       action={updateUser}
     />
   );

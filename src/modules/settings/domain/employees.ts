@@ -9,6 +9,10 @@
  *    שממשיכה את הרשימה של המערכת הישנה (legacy-mapping/04, admin/employees).
  * 4. תפקיד בעבודה הוא תיוג ואינו הרשאה. ההרשאה נקבעת למשתמש (הערה על העמודה, הגירה 0002).
  * 5. אין כאן שכר. תעריפים נמצאים במסך השכר (ARCHITECTURE 5.6).
+ * 6. תאריך תחילת העבודה ותאריך הסיום נערכים כאן. app.save_employee (הגירה 0021) משאירה
+ *    תאריך קיים כשהשדה נשלח ריק, ולכן אפשר לקבוע או לשנות תאריך אבל לא לרוקן אותו.
+ *    המסך לא מציע ריקון.
+ * 7. מקור הרשומה (קומקס או ידני) מגיע מהעמודה origin, לא מניחוש לפי מספר הסוכן.
  */
 import type { JobRole } from "../types";
 
@@ -40,7 +44,32 @@ export type EmployeeDraft = {
   jobRole: JobRole;
   storeId: number | null;
   isActive: boolean;
+  /** YYYY-MM-DD, או null: לא לשנות את מה ששמור (ובעובד חדש: בלי תאריך). */
+  hiredOn: string | null;
+  leftOn: string | null;
 };
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** תאריך מהטופס: ריק הופך ל-null, ערך שאינו תאריך אמיתי נשאר כמו שהוא כדי להידחות בבדיקה. */
+export function dateOrNull(value: string | null | undefined): string | null {
+  const text = (value ?? "").trim();
+  return text === "" ? null : text;
+}
+
+function isRealDay(value: string): boolean {
+  if (!ISO_DAY.test(value)) return false;
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return !Number.isNaN(time) && new Date(time).toISOString().slice(0, 10) === value;
+}
+
+/**
+ * האם מותר לשלוח את התאריך: אי אפשר לרוקן תאריך שכבר שמור (המסד היה משאיר אותו,
+ * והמסך היה מראה שהוא נמחק).
+ */
+export function clearsStoredDate(stored: string | null, next: string | null): boolean {
+  return stored !== null && next === null;
+}
 
 export type EmployeeCheck = { ok: true; draft: EmployeeDraft } | { ok: false; message: string };
 
@@ -51,12 +80,19 @@ export function checkEmployeeDraft(input: EmployeeDraft, storeIds: readonly numb
   if (input.storeId !== null && !storeIds.includes(input.storeId)) {
     return { ok: false, message: "הסניף שנבחר לא קיים. רענן את העמוד ובחר שוב." };
   }
-  return { ok: true, draft: { ...input, fullName } };
+  const hiredOn = dateOrNull(input.hiredOn);
+  const leftOn = dateOrNull(input.leftOn);
+  if (hiredOn !== null && !isRealDay(hiredOn)) return { ok: false, message: "תאריך תחילת העבודה לא תקין." };
+  if (leftOn !== null && !isRealDay(leftOn)) return { ok: false, message: "תאריך סיום העבודה לא תקין." };
+  if (hiredOn !== null && leftOn !== null && leftOn < hiredOn) {
+    return { ok: false, message: "תאריך הסיום לא יכול להיות לפני תאריך תחילת העבודה." };
+  }
+  return { ok: true, draft: { ...input, fullName, hiredOn, leftOn } };
 }
 
-/** העובד מגיע מקומקס אם יש לו מספר סוכן. זה הסימן היחיד שהמסך רואה. */
-export function isFromComax(employee: { comax_agent_code: string | null }): boolean {
-  return employee.comax_agent_code !== null && employee.comax_agent_code.trim() !== "";
+/** העובד מגיע מקומקס לפי מקור הרשומה במסד (core.employees.origin). */
+export function isFromComax(employee: { origin: string }): boolean {
+  return employee.origin === "comax";
 }
 
 /** מנקה טקסט חיפוש לפני שהוא נכנס לשאילתה: בלי תווים שיש להם משמעות בסינון. */

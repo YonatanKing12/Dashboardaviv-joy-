@@ -189,6 +189,12 @@ export function TransfersScreen(props: TransfersScreenProps) {
           </div>
         ) : null}
 
+        {mode === "saved" && !canEdit && view.lineCount > 0 ? (
+          <p className="max-w-prose rounded-md bg-sunken px-3.5 py-2.5 text-sm text-ink-muted">
+            הרשימה כאן לקריאה בלבד. מי שמסמן מה בוצע הם הבעלים והרכש, והסימון מופיע אצלך ברגע שסימנו.
+          </p>
+        ) : null}
+
         {mode === "saved" && props.isToday && canEdit ? (
           <p className="text-sm text-ink-muted">
             זו הרשימה שנשמרה על המלאי הזה.{" "}

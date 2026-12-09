@@ -216,13 +216,15 @@ async function loadProducts(db: Db, ids: number[]): Promise<Map<number, ProductR
   return map;
 }
 
+const REPORT_LINE_COLUMNS =
+  "id, report_id, product_id, from_store_id, to_store_id, suggested_qty, qty, is_removed, done_at, done_by";
+
 async function loadReportLines(db: Db, reportId: number): Promise<TransferLine[]> {
-  // select("*") בכוונה: העמודה done_at עוד לא קיימת בסכמה, וכך הקריאה עובדת לפניה ואחריה.
   const rows = await fetchAll<TransferReportLineRow>("קריאת שורות הדוח נכשלה", () =>
     db
       .schema("app")
       .from("transfer_report_lines")
-      .select("*", { count: "exact" })
+      .select(REPORT_LINE_COLUMNS, { count: "exact" })
       .eq("report_id", reportId)
       .eq("is_removed", false)
       .order("id"),
@@ -246,7 +248,7 @@ async function loadReportLines(db: Db, reportId: number): Promise<TransferLine[]
       toMinQty: null,
       toStockBefore: null,
       toMin: null,
-      done: Boolean(row.done_at),
+      done: row.done_at !== null,
     };
   });
 }
@@ -274,6 +276,9 @@ async function summarize(db: Db, base: WarehouseBase, reports: TransferReportRow
     ]),
   );
   const departmentOf = new Map(base.departments.map((d) => [d.id, d.name]));
+  for (const result of [...totals, ...dones]) {
+    if (result.error) fail("ספירת שורות הדוח נכשלה", result.error);
+  }
 
   return reports.map((r, i) => ({
     id: r.id,
@@ -283,8 +288,7 @@ async function summarize(db: Db, base: WarehouseBase, reports: TransferReportRow
     createdByName: (r.created_by && nameOf.get(r.created_by)) || null,
     departmentName: r.department_id === null ? null : (departmentOf.get(r.department_id) ?? null),
     lineCount: totals[i]?.count ?? 0,
-    // אם העמודה done_at עוד לא קיימת הספירה נכשלת, ומוצג 0 בוצעו.
-    doneCount: dones[i]?.error ? 0 : (dones[i]?.count ?? 0),
+    doneCount: dones[i]?.count ?? 0,
   }));
 }
 

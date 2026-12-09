@@ -65,11 +65,10 @@ export type TransferReportLineRow = {
   suggested_qty: number;
   qty: number;
   is_removed: boolean;
-  /**
-   * חסר בסכמה. סימון "בוצע" דורש את העמודה הזאת (ראה README של המודול).
-   * השורות נקראות ב-select("*"), ולכן הקריאה עובדת גם לפני שהעמודה נוספת.
-   */
-  done_at?: string | null;
+  /** מתי השורה סומנה כבוצעה. null: עוד לא בוצעה. השעה נקבעת במסד (הגירה 0019). */
+  done_at: string | null;
+  /** מי סימן. נקבע במסד לפי המשתמש המחובר. */
+  done_by: string | null;
 };
 
 // ───────────── מה שהמסכים מקבלים ─────────────

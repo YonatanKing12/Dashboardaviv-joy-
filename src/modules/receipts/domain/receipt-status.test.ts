@@ -212,6 +212,10 @@ describe("toReceiptLine", () => {
     decision_execution: null,
     decision_by: null,
     decision_at: null,
+    decision_target_store_id: null,
+    decision_note: null,
+    decision_qty: null,
+    decision_discount_pct: null,
   };
 
   it("ממפה שורה מהמסד וקובע מצב", () => {
@@ -225,10 +229,37 @@ describe("toReceiptLine", () => {
   });
   it("כולל את ההחלטה הקיימת", () => {
     const line = toReceiptLine(
-      { ...row, decision_id: 11, decision_action: "discount", decision_execution: "pending", decision_by: "u1", decision_at: "2026-12-08T10:00:00Z" },
+      {
+        ...row,
+        decision_id: 11,
+        decision_action: "discount",
+        decision_execution: "pending",
+        decision_by: "u1",
+        decision_at: "2026-12-08T10:00:00Z",
+        decision_note: "עד סוף החודש",
+        // numeric חוזר מהמסד כמחרוזת
+        decision_discount_pct: "15.00" as unknown as number,
+      },
       ALL,
     );
-    expect(line.decision).toEqual({ id: 11, action: "discount", execution: "pending", by: "u1", at: "2026-12-08T10:00:00Z" });
+    expect(line.decision).toEqual({
+      id: 11,
+      action: "discount",
+      execution: "pending",
+      by: "u1",
+      at: "2026-12-08T10:00:00Z",
+      targetStoreId: null,
+      note: "עד סוף החודש",
+      qty: null,
+      discountPct: 15,
+    });
     expect(line.status).toBe("decided_pending");
+  });
+  it("העברה: סניף היעד מגיע מה-view", () => {
+    const line = toReceiptLine(
+      { ...row, decision_id: 12, decision_action: "transfer", decision_execution: "pending", decision_target_store_id: 4 },
+      ALL,
+    );
+    expect(line.decision).toMatchObject({ targetStoreId: 4, discountPct: null, note: null });
   });
 });

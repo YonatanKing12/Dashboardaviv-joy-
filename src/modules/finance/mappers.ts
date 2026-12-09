@@ -54,7 +54,9 @@ const MANUAL_TITLES: Record<string, string> = {
   opening_balance: "יתרת פתיחה",
   bank_transfer: "העברה בנקאית",
   cash: "מזומן",
-  adjustment: "זיכוי",
+  credit_card: "כרטיס אשראי",
+  credit_note: "זיכוי",
+  adjustment: "התאמה",
   other: "תנועה ידנית",
 };
 

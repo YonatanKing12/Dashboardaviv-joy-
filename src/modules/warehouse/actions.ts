@@ -18,7 +18,6 @@ const id = z.number().int().positive();
 const qty = z.number().int().min(0).max(100_000);
 
 const INVALID: { ok: false; message: string } = { ok: false, message: "הפרטים שנשלחו לא תקינים. רעננו את המסך ונסו שוב." };
-const INSERT_CHUNK = 500;
 
 function refresh() {
   revalidatePath("/warehouse", "layout");
@@ -41,38 +40,24 @@ export async function saveReport(input: unknown): Promise<ActionResult<{ id: num
 
     const db = await createServerSupabase();
     const department = base.departments.find((d) => d.id === departmentId);
-    const created = await db
-      .schema("app")
-      .from("transfer_reports")
-      .insert({
-        title: department ? `העברות, ${department.name}` : "העברות, כל המחלקות",
-        department_id: departmentId,
-        stock_date: base.stockDate,
-      })
-      .select("id")
-      .single();
-    if (created.error || !created.data) return { ok: false, message: "שמירת הדוח נכשלה. נסו שוב." };
-    const reportId = (created.data as { id: number }).id;
-
-    const rows = live.lines.map((line) => ({
-      report_id: reportId,
-      product_id: line.productId,
-      from_store_id: line.fromStoreId,
-      to_store_id: line.toStoreId,
-      suggested_qty: line.qty,
-      qty: line.qty,
-    }));
-    for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
-      const inserted = await db
-        .schema("app")
-        .from("transfer_report_lines")
-        .insert(rows.slice(i, i + INSERT_CHUNK));
-      if (inserted.error) {
-        // אין טרנזקציה דרך ה-API: מוחקים את הדוח החלקי (השורות נמחקות איתו).
-        await db.schema("app").from("transfer_reports").delete().eq("id", reportId);
-        return { ok: false, message: "שמירת שורות הדוח נכשלה, והדוח לא נשמר. נסו שוב." };
-      }
+    // הדוח וכל שורותיו נשמרים במסד יחד, או בכלל לא (app.save_transfer_report).
+    const saved = await db.schema("app").rpc("save_transfer_report", {
+      p_title: department ? `העברות, ${department.name}` : "העברות, כל המחלקות",
+      p_department_id: departmentId,
+      p_stock_date: base.stockDate,
+      p_lines: live.lines.map((line) => ({
+        product_id: line.productId,
+        from_store_id: line.fromStoreId,
+        to_store_id: line.toStoreId,
+        suggested_qty: line.qty,
+        qty: line.qty,
+      })),
+    });
+    if (saved.error || saved.data === null || saved.data === undefined) {
+      if (saved.error?.code === "42501") return { ok: false, message: "רק הבעלים והרכש שומרים דוח העברות." };
+      return { ok: false, message: "שמירת הדוח נכשלה, ושום דבר לא נשמר. נסו שוב." };
     }
+    const reportId = Number(saved.data);
 
     refresh();
     return { ok: true, id: reportId };
@@ -81,7 +66,11 @@ export async function saveReport(input: unknown): Promise<ActionResult<{ id: num
   }
 }
 
-/** מסמן שורה בדוח שמור כבוצעה, או מבטל את הסימון. */
+/**
+ * מסמן שורה בדוח שמור כבוצעה, או מבטל את הסימון. השעה והמסמן נקבעים במסד
+ * (טריגר על הטבלה): הערך שנשלח ב-done_at רק אומר "מסומן", ו-null מנקה את שניהם.
+ * בעלים ורכש בלבד; למנהל סניף יש קריאה בלבד, גם ב-RLS.
+ */
 export async function setLineDone(input: unknown): Promise<ActionResult> {
   await requireRole("owner", "buyer");
   const parsed = z.object({ lineId: id, done: z.boolean() }).safeParse(input);
@@ -94,10 +83,7 @@ export async function setLineDone(input: unknown): Promise<ActionResult> {
     .update({ done_at: parsed.data.done ? new Date().toISOString() : null })
     .eq("id", parsed.data.lineId)
     .select("id");
-  if (updated.error) {
-    // העמודה done_at עוד לא קיימת בסכמה (ראה README של המודול).
-    return { ok: false, message: "הסימון לא נשמר. שמירת סימוני הביצוע עוד לא הופעלה במסד." };
-  }
+  if (updated.error) return { ok: false, message: "הסימון לא נשמר. נסו שוב." };
   if ((updated.data ?? []).length === 0) return { ok: false, message: "השורה לא נמצאה. ייתכן שהדוח נמחק." };
 
   refresh();

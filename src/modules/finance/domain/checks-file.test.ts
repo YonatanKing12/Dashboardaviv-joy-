@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseChecksFile } from "./checks-file";
-import { planCheckImport, type ExistingCheck, type LinkedCheckRow } from "./check-import-plan";
+import { importSummary, planCheckImport, type ExistingCheck, type LinkedCheckRow } from "./check-import-plan";
 import { buildSupplierIndex, linkSupplier, normalizeSupplierName } from "./supplier-match";
 import { textToTable } from "./table-text";
 
@@ -13,7 +13,14 @@ describe("parseChecksFile", () => {
     const file = parseChecksFile(FIVE);
     expect(file.blocker).toBeNull();
     expect(file.rows).toHaveLength(2);
-    expect(file.rows[0]).toMatchObject({ supplierCode: 101, partyName: "ספק לדוגמה א", dueDate: "2027-01-15", checkNumber: "5001", amount: 12500, paymentNumber: null });
+    expect(file.rows[0]).toMatchObject({ supplierCode: 101, partyName: "ספק לדוגמה א", dueDate: "2027-01-15", checkNumber: "5001", amount: 12500, paymentNumber: null, bankName: null });
+  });
+
+  it("שם הבנק נקרא כשיש עמודה כזאת, ונשאר ריק כשאין", () => {
+    const file = parseChecksFile("שם ספק,ת. פרעון,מספר שיק,סכום,שם בנק\nספק לדוגמה א,15/01/2027,5001,800, בנק לדוגמה \nספק לדוגמה ב,20/01/2027,5002,900,");
+    expect(file.blocker).toBeNull();
+    expect(file.rows.map((r) => r.bankName)).toEqual(["בנק לדוגמה", null]);
+    expect(parseChecksFile(SIX).rows[0]?.bankName).toBeNull();
   });
 
   it("בקובץ של שש עמודות הסכום נקרא מעמודת הסכום, לא ממספר התשלום", () => {
@@ -108,8 +115,21 @@ describe("קישור לספק", () => {
   });
 });
 
+describe("importSummary", () => {
+  it("מה שהמסד הכניס גובר על מה שנשלח", () => {
+    expect(importSummary({ sent: 12, inserted: 10, protectedInPreview: 0, protectedByDatabase: 0 })).toBe("נשמרו 10 שיקים מהקובץ.");
+    expect(importSummary({ sent: 1, inserted: null, protectedInPreview: 0, protectedByDatabase: null })).toBe("נשמר שיק אחד מהקובץ.");
+  });
+  it("שורות מוגנות: מה שדולג בתצוגה המקדימה ומה שהמסד הגן עליו", () => {
+    expect(importSummary({ sent: 5, inserted: 4, protectedInPreview: 2, protectedByDatabase: 1 })).toBe(
+      "נשמרו 4 שיקים מהקובץ. 3 שיקים ששינית ידנית נשארו כמו שהם.",
+    );
+    expect(importSummary({ sent: 5, inserted: 5, protectedInPreview: 1, protectedByDatabase: null })).toContain("שיק אחד ששינית ידנית נשאר כמו שהוא.");
+  });
+});
+
 describe("planCheckImport", () => {
-  const row = (over: Partial<LinkedCheckRow>): LinkedCheckRow => ({ line: 2, supplierCode: 101, supplierId: 1, partyName: "ספק לדוגמה א", amount: 1000, dueDate: "2027-01-15", issueDate: null, checkNumber: "5001", paymentNumber: null, ...over });
+  const row = (over: Partial<LinkedCheckRow>): LinkedCheckRow => ({ line: 2, supplierCode: 101, supplierId: 1, partyName: "ספק לדוגמה א", amount: 1000, dueDate: "2027-01-15", issueDate: null, checkNumber: "5001", paymentNumber: null, bankName: null, ...over });
   const existing = (over: Partial<ExistingCheck>): ExistingCheck => ({ id: "1", source: "import", status: "pending", direction: "outgoing", editedManually: false, supplierId: 1, partyName: "ספק לדוגמה א", amount: 1000, dueDate: "2027-01-15", checkNumber: "5001", ...over });
 
   it("מסד ריק: הכול חדש", () => {

@@ -1,7 +1,7 @@
 /**
  * טיפוסי השורות של מודול קליטות, כתובים ידנית מול קובצי ההגירה:
- *   app.receipt_alerts      supabase/migrations/20261209000015_views.sql
- *   app.receipt_decisions   supabase/migrations/20261209000012_app_receipts.sql
+ *   app.receipt_alerts      supabase/migrations/20261209000019_warehouse_receipts_procurement.sql
+ *   app.receipt_decisions   supabase/migrations/20261209000012_app_receipts.sql (discount_pct: 0019)
  *   app.receipt_overrides   supabase/migrations/20261209000012_app_receipts.sql
  *   app.settings            supabase/migrations/20261209000007_app_settings.sql
  *   mart.product_store_stats, mart.stores   20261209000013 / 20261209000015
@@ -41,26 +41,18 @@ export type ReceiptAlertRow = {
   decision_execution: DecisionExecution | null;
   decision_by: string | null;
   decision_at: string | null;
+  decision_target_store_id: number | null;
+  decision_note: string | null;
+  decision_qty: number | null;
+  decision_discount_pct: number | null;
 };
 
 export const RECEIPT_ALERT_COLUMNS =
   "receipt_line_id, receipt_id, doc_number, supplier_id, supplier_name, store_id, store_name, " +
   "product_id, product_name, item_code, received_on, unit_cost, qty_received, qty_sold, qty_remaining, " +
   "remaining_value, last_sale_date, as_of_date, deadline_overridden, return_deadline, alert_from, days_left, " +
-  "above_cost_threshold, decision_id, decision_action, decision_execution, decision_by, decision_at";
-
-/** העמודות של app.receipt_decisions שאינן ב-view. */
-export type ReceiptDecisionRow = {
-  id: number;
-  receipt_line_id: number;
-  action: DecisionAction;
-  qty: number | null;
-  target_store_id: number | null;
-  note: string | null;
-  execution: DecisionExecution;
-  created_by: string | null;
-  created_at: string;
-};
+  "above_cost_threshold, decision_id, decision_action, decision_execution, decision_by, decision_at, " +
+  "decision_target_store_id, decision_note, decision_qty, decision_discount_pct";
 
 export type SettingRow = {
   key: string;

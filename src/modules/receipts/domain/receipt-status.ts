@@ -73,6 +73,12 @@ export type ReceiptLine = {
     execution: DecisionExecution;
     by: string | null;
     at: string | null;
+    targetStoreId: number | null;
+    note: string | null;
+    /** כמה יחידות ההחלטה מכסה. null: כל מה שנשאר בשורה. */
+    qty: number | null;
+    /** אחוז ההנחה. null כשהפעולה אינה הנחה. */
+    discountPct: number | null;
   } | null;
   status: LineStatus;
 };
@@ -141,6 +147,10 @@ export function toReceiptLine(row: ReceiptAlertRow, settings: { minSoldPct: numb
           execution: row.decision_execution,
           by: row.decision_by,
           at: row.decision_at,
+          targetStoreId: row.decision_target_store_id ?? null,
+          note: row.decision_note ?? null,
+          qty: row.decision_qty == null ? null : Number(row.decision_qty),
+          discountPct: row.decision_discount_pct == null ? null : Number(row.decision_discount_pct),
         }
       : null;
   const base = {

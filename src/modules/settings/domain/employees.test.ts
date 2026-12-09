@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   checkEmployeeDraft,
   cleanSearch,
+  clearsStoredDate,
+  dateOrNull,
   isFromComax,
   isJobRole,
   JOB_ROLES,
@@ -25,7 +27,7 @@ describe("תפקידי עבודה", () => {
 });
 
 describe("checkEmployeeDraft", () => {
-  const base = { fullName: "עובד 1", jobRole: "agent" as const, storeId: 1, isActive: true };
+  const base = { fullName: "עובד 1", jobRole: "agent" as const, storeId: 1, isActive: true, hiredOn: null, leftOn: null };
 
   it("מאשר ומנקה רווחים", () => {
     const result = checkEmployeeDraft({ ...base, fullName: " עובד   1 " }, [1]);
@@ -41,13 +43,32 @@ describe("checkEmployeeDraft", () => {
     expect(checkEmployeeDraft({ ...base, fullName: "א".repeat(81) }, [1]).ok).toBe(false);
     expect(checkEmployeeDraft({ ...base, storeId: 5 }, [1]).ok).toBe(false);
   });
+
+  it("תאריכים: ריק נשאר null, תאריך תקין עובר", () => {
+    const result = checkEmployeeDraft({ ...base, hiredOn: "2024-03-01", leftOn: " " }, [1]);
+    expect(result.ok && result.draft).toMatchObject({ hiredOn: "2024-03-01", leftOn: null });
+    expect(checkEmployeeDraft({ ...base, hiredOn: "2024-03-01", leftOn: "2024-03-01" }, [1]).ok).toBe(true);
+  });
+
+  it("דוחה תאריך שאינו תאריך, וסיום לפני התחלה", () => {
+    expect(checkEmployeeDraft({ ...base, hiredOn: "01/03/2024" }, [1]).ok).toBe(false);
+    expect(checkEmployeeDraft({ ...base, leftOn: "2024-02-31" }, [1]).ok).toBe(false);
+    expect(checkEmployeeDraft({ ...base, hiredOn: "2024-03-02", leftOn: "2024-03-01" }, [1]).ok).toBe(false);
+  });
+
+  it("אי אפשר לרוקן תאריך שכבר שמור", () => {
+    expect(clearsStoredDate("2024-03-01", null)).toBe(true);
+    expect(clearsStoredDate("2024-03-01", "2024-04-01")).toBe(false);
+    expect(clearsStoredDate(null, null)).toBe(false);
+    expect(dateOrNull("")).toBeNull();
+    expect(dateOrNull(" 2024-03-01 ")).toBe("2024-03-01");
+  });
 });
 
 describe("עזרי רשימה", () => {
   it("מקור העובד", () => {
-    expect(isFromComax({ comax_agent_code: "112" })).toBe(true);
-    expect(isFromComax({ comax_agent_code: null })).toBe(false);
-    expect(isFromComax({ comax_agent_code: " " })).toBe(false);
+    expect(isFromComax({ origin: "comax" })).toBe(true);
+    expect(isFromComax({ origin: "manual" })).toBe(false);
   });
 
   it("חיפוש: בלי תווים מיוחדים, עד 40 תווים", () => {

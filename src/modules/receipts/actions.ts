@@ -12,9 +12,15 @@ import { z } from "zod";
 import { requireModule, requireRole } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
 import { createServerSupabase } from "@/lib/supabase/server";
-import { ACTION_LABELS, rankTransferTargets, validateDecision } from "./domain/decision";
+import {
+  ACTION_LABELS,
+  DUPLICATE_DECISION_MESSAGE,
+  isDuplicateOpenDecision,
+  rankTransferTargets,
+  validateDecision,
+} from "./domain/decision";
 import { toReceiptLine } from "./domain/receipt-status";
-import { MIN_SOLD_PCT_DEFINITION, SETTING_KEYS, readSettings, validateDeadline, validateSettings } from "./domain/settings";
+import { readSettings, validateDeadline, validateSettings } from "./domain/settings";
 import { RECEIPT_ALERT_COLUMNS, type ActionResult, type ReceiptAlertRow, type SettingRow, type StoreRow } from "./types";
 
 const GENERIC_ERROR = "הפעולה לא נשמרה. נסו שוב, ואם זה חוזר פנו למנהל המערכת.";
@@ -78,10 +84,13 @@ export async function decideOnLine(input: unknown): Promise<ActionResult> {
         receipt_line_id: current.lineId,
         action: checked.decision.action,
         target_store_id: checked.decision.targetStoreId,
+        discount_pct: checked.decision.discountPct,
         note: checked.decision.note,
       })
       .select("id")
       .single<{ id: number }>();
+    // הבדיקה למעלה ראתה שורה בלי החלטה פתוחה, ובינתיים מישהו אחר החליט עליה.
+    if (isDuplicateOpenDecision(error)) return { ok: false, message: DUPLICATE_DECISION_MESSAGE };
     if (error || !inserted) return { ok: false, message: GENERIC_ERROR };
 
     await writeAudit(supabase, {
@@ -89,7 +98,11 @@ export async function decideOnLine(input: unknown): Promise<ActionResult> {
       entity: "app.receipt_decisions",
       entityId: String(inserted.id),
       summary: `החלטה על שורת קליטה: ${ACTION_LABELS[checked.decision.action]}`,
-      meta: { receipt_line_id: current.lineId, action: checked.decision.action },
+      meta: {
+        receipt_line_id: current.lineId,
+        action: checked.decision.action,
+        ...(checked.decision.discountPct !== null ? { discount_pct: checked.decision.discountPct } : {}),
+      },
     });
     refresh();
     return { ok: true };
@@ -210,35 +223,23 @@ export async function saveReceiptSettings(input: unknown): Promise<ActionResult>
 
   try {
     const supabase = await createServerSupabase();
-    const settings = () => supabase.schema("app").from("settings");
-    const update = (key: string, value: number) =>
-      settings().update({ value_number: value }).eq("key", key).select("key").returns<Array<{ key: string }>>();
-
-    // שלושת הערכים שאושרו קיימים במסד מההגירה. לאחוז המכירה אין עדיין שורה, ולכן upsert.
-    const results = await Promise.all([
-      update(SETTING_KEYS.returnWindowDays, parsed.data.returnWindowDays),
-      update(SETTING_KEYS.alertDaysBefore, parsed.data.alertDaysBefore),
-      update(SETTING_KEYS.minUnitCost, parsed.data.minUnitCost),
-      settings()
-        .upsert(
-          {
-            key: SETTING_KEYS.minSoldPct,
-            value_type: "number",
-            value_number: parsed.data.minSoldPct,
-            label: MIN_SOLD_PCT_DEFINITION.label,
-            unit: MIN_SOLD_PCT_DEFINITION.unit,
-            min_value: MIN_SOLD_PCT_DEFINITION.min,
-            max_value: MIN_SOLD_PCT_DEFINITION.max,
-            read_roles: ["owner", "buyer"],
-          },
-          { onConflict: "key" },
-        )
-        .select("key")
-        .returns<Array<{ key: string }>>(),
-    ]);
-    if (results.some((result) => result.error)) return { ok: false, message: GENERIC_ERROR };
-    if (results.some((result) => !result.data || result.data.length === 0)) {
-      return { ok: false, message: "אחת ההגדרות חסרה במסד ולכן לא נשמרה. פנו למנהל המערכת." };
+    // ארבעת הערכים נשמרים יחד או בכלל לא. הפונקציה לא רושמת סיכום ביומן, ולכן writeAudit למטה.
+    const { error } = await supabase.schema("app").rpc("save_receipt_settings", {
+      p_return_window_days: parsed.data.returnWindowDays,
+      p_alert_days_before: parsed.data.alertDaysBefore,
+      p_min_unit_cost: parsed.data.minUnitCost,
+      p_min_sold_pct: parsed.data.minSoldPct,
+    });
+    if (error) {
+      if (error.code === "P0002") {
+        return { ok: false, message: "אחת ההגדרות חסרה במסד ולכן שום דבר לא נשמר. פנו למנהל המערכת." };
+      }
+      if (error.code === "42501") return { ok: false, message: "רק בעל המערכת יכול לשנות את ההגדרות." };
+      // 22023: ההתראה לא קצרה מהחלון. 23514: ערך מחוץ לגבולות שבטבלה.
+      if (error.code === "22023" || error.code === "23514") {
+        return { ok: false, message: "אחד הערכים מחוץ לטווח המותר. בדקו את המספרים ונסו שוב." };
+      }
+      return { ok: false, message: GENERIC_ERROR };
     }
 
     await writeAudit(supabase, {

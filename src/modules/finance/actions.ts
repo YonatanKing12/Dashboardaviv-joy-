@@ -6,6 +6,8 @@
  * כל פעולה: שומר, אימות קלט, כתיבה, רישום ביומן, רענון. שגיאה חוזרת כהודעה בעברית.
  * ייבוא שיקים כותב רק דרך app.replace_imported_checks: מחיקה והכנסה בטרנזקציה אחת.
  * הפונקציה במסד רושמת את הייבוא ביומן בעצמה, ולכן הוא לא נרשם כאן פעם שנייה.
+ * ההגנה על שיק שהוקלד או שונה ידנית נאכפת במסד (הגירה 0022). אותו כלל משוחזר
+ * ב-domain/check-import-plan.ts רק כדי להראות בתצוגה המקדימה מה ידולג.
  */
 import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
@@ -16,7 +18,7 @@ import { xlsxUploadToTableText } from "@/lib/excel";
 import type { FileText } from "@/lib/upload";
 import { createServerSupabase } from "@/lib/supabase/server";
 import { MAX_CHECK_AMOUNT, parseChecksFile } from "./domain/checks-file";
-import { planCheckImport, type CheckImportPlan, type ExistingCheck, type LinkedCheckRow } from "./domain/check-import-plan";
+import { importSummary, planCheckImport, type CheckImportPlan, type ExistingCheck, type LinkedCheckRow } from "./domain/check-import-plan";
 import { isIsoDate, todayInIsrael } from "./domain/dates";
 import { parseFileAmount, sumAmounts } from "./domain/money";
 import { reconcile } from "./domain/reconcile";
@@ -58,15 +60,17 @@ function refresh(): void {
 // ───────────────────────── תנועות ידניות בכרטסת ─────────────────────────
 
 /**
- * סוגי התנועה שהמשתמש בוחר, ואיך הם נשמרים. בטבלה אין סוג "כרטיס אשראי" ואין "זיכוי":
- * הם נשמרים כ-other וכ-adjustment, והתיאור אומר מה זה.
+ * סוגי התנועה שהמשתמש בוחר. כל אחד נשמר כ-entry_type בשמו (הגירה 0022).
+ * "כרטיס אשראי" ו"זיכוי" תמיד בצד הזכות, כלומר מקטינים את החוב; המסד דוחה אותם בצד
+ * החובה. רק יתרת פתיחה יכולה להגדיל את החוב. התיאור חובה בטבלה, ולכן כשאין הערה
+ * הוא שם הסוג.
  */
-const ENTRY_KINDS = {
-  bank_transfer: { entryType: "bank_transfer", label: "העברה בנקאית" },
-  cash: { entryType: "cash", label: "מזומן" },
-  credit_card: { entryType: "other", label: "כרטיס אשראי" },
-  credit_note: { entryType: "adjustment", label: "זיכוי" },
-  opening_balance: { entryType: "opening_balance", label: "יתרת פתיחה" },
+const ENTRY_LABELS = {
+  bank_transfer: "העברה בנקאית",
+  cash: "מזומן",
+  credit_card: "כרטיס אשראי",
+  credit_note: "זיכוי",
+  opening_balance: "יתרת פתיחה",
 } as const;
 
 const ledgerEntrySchema = z.object({
@@ -85,7 +89,7 @@ export async function addLedgerEntry(input: unknown): Promise<ActionResult> {
   const parsed = ledgerEntrySchema.safeParse(input);
   if (!parsed.success) return invalid(parsed.error);
   const data = parsed.data;
-  const kind = ENTRY_KINDS[data.kind];
+  const label = ENTRY_LABELS[data.kind];
   const increasesDebt = data.kind === "opening_balance" && data.weOwe;
 
   try {
@@ -96,21 +100,23 @@ export async function addLedgerEntry(input: unknown): Promise<ActionResult> {
       .insert({
         supplier_id: data.supplierId,
         entry_date: data.date,
-        entry_type: kind.entryType,
+        entry_type: data.kind,
         debit: increasesDebt ? data.amount : 0,
         credit: increasesDebt ? 0 : data.amount,
-        description: data.note ? `${kind.label}: ${data.note}` : kind.label,
+        description: data.note ? `${label}: ${data.note}` : label,
         document_ref: data.ref || null,
       })
       .select("id")
       .single();
+    // 23514: אילוץ בטבלה, למשל זיכוי או כרטיס אשראי שנשלחו בצד החובה.
+    if (error?.code === "23514") return { ok: false, message: "התנועה לא נשמרה: הסוג והסכום לא מתאימים זה לזה. בדוק את הפרטים ונסה שוב." };
     if (error) return failure("addLedgerEntry", error);
     await writeAudit(supabase, {
       action: "ledger_entry.create",
       entity: "app.supplier_ledger_entries",
       entityId: String(row.id),
-      summary: `תנועה ידנית בכרטסת ספק: ${kind.label}`,
-      meta: { supplier_id: data.supplierId, amount: data.amount, side: increasesDebt ? "debit" : "credit" },
+      summary: `תנועה ידנית בכרטסת ספק: ${label}`,
+      meta: { supplier_id: data.supplierId, entry_type: data.kind, amount: data.amount, side: increasesDebt ? "debit" : "credit" },
     });
     refresh();
     return { ok: true };
@@ -392,7 +398,7 @@ export async function confirmCheckImport(input: unknown): Promise<ActionResult> 
     }
 
     const supabase = await createServerSupabase();
-    const { error } = await supabase.schema("app").rpc("replace_imported_checks", {
+    const { data: batchId, error } = await supabase.schema("app").rpc("replace_imported_checks", {
       p_file_name: parsed.data.fileName,
       p_file_sha256: createHash("sha256").update(parsed.data.text).digest("hex"),
       p_rows: plan.toSend.map((row) => ({
@@ -403,11 +409,33 @@ export async function confirmCheckImport(input: unknown): Promise<ActionResult> 
         check_number: row.checkNumber,
         payment_number: row.paymentNumber,
         issue_date: row.issueDate,
+        // שם הבנק מהשורה, כשיש בקובץ עמודה כזאת. אין בקובץ שם בנק אחד לכולו, ולכן p_bank_name לא נשלח.
+        bank_name: row.bankName,
       })),
     });
     if (error) return failure("confirmCheckImport", error);
     refresh();
-    return { ok: true, message: `נשמרו ${plan.toSend.length} שיקים מהקובץ.` };
+
+    // מה שהמסד עשה בפועל. אם הקריאה נכשלת הייבוא עדיין נשמר, והסיכום נבנה מהתוכנית.
+    let batch: { rows_inserted: number; rows_protected: number } | null = null;
+    if (batchId !== null && batchId !== undefined) {
+      const read = await supabase
+        .schema("app")
+        .from("check_import_batches")
+        .select("rows_inserted, rows_protected")
+        .eq("id", batchId)
+        .maybeSingle<{ rows_inserted: number; rows_protected: number }>();
+      batch = read.error ? null : read.data;
+    }
+    return {
+      ok: true,
+      message: importSummary({
+        sent: plan.toSend.length,
+        inserted: batch ? Number(batch.rows_inserted) : null,
+        protectedInPreview: plan.protectedRows.length,
+        protectedByDatabase: batch ? Number(batch.rows_protected) : null,
+      }),
+    };
   } catch (error) {
     return failure("confirmCheckImport", error);
   }

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { formatDate } from "@/lib/format";
 import { BackLink, Badge, Button, ButtonLink, EmptyState, Input, Page, Pager, Section } from "@/ui";
 import { PayrollIcon } from "@/ui/icons";
 import { isFromComax, jobRoleLabel } from "../domain/employees";
@@ -133,12 +134,17 @@ export function EmployeeEditScreen({ basePath, employee, stores, linkedUser, act
       {employee ? (
         <Lede title={employee.full_name}>
           {fromComax ? (
-            <>
-              מגיע מקומקס, מספר סוכן <span className="num">{employee.comax_agent_code}</span>.
-            </>
+            employee.comax_agent_code ? (
+              <>
+                מגיע מקומקס, מספר סוכן <span className="num">{employee.comax_agent_code}</span>.
+              </>
+            ) : (
+              "מגיע מקומקס."
+            )
           ) : (
             "נוסף ידנית. לא קיים בקומקס."
           )}
+          {employee.left_on ? ` סיים לעבוד ב-${formatDate(employee.left_on)}.` : ""}
         </Lede>
       ) : (
         <Lede title="הוספת עובד">למי שאינו סוכן בקומקס, למשל נהג או מנקה. סוכנים מגיעים מקומקס לבד.</Lede>
@@ -153,6 +159,8 @@ export function EmployeeEditScreen({ basePath, employee, stores, linkedUser, act
                 jobRole: employee.job_role,
                 storeId: employee.store_id,
                 isActive: employee.is_active,
+                hiredOn: employee.hired_on,
+                leftOn: employee.left_on,
                 fromComax,
               }
             : undefined

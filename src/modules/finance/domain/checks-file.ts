@@ -13,6 +13,7 @@
  *     חציון סכומים מעל 1,000,000 ₪ = עמודה שגויה, לא שומרים;
  *     פחות מ-95% מהשורות תקינות = לא שומרים. הייבוא מחליף את כל השיקים המיובאים,
  *     ולכן קובץ שנקרא חלקית היה מוחק שיקים אמיתיים.
+ *   · שם הבנק נקרא אם יש בקובץ עמודה כזאת ("בנק", "שם בנק"). בשני המבנים המוכרים אין.
  *   · שורה בלי תאריך ובלי מספר שיק (כותרת משנה, שורת סיכום) אינה שורת שיק ולא נספרת.
  */
 import { parseFileDate, type IsoDate } from "./dates";
@@ -33,6 +34,8 @@ export type ParsedCheckRow = {
   issueDate: IsoDate | null;
   checkNumber: string;
   paymentNumber: string | null;
+  /** שם הבנק, כשיש בקובץ עמודה כזאת. */
+  bankName: string | null;
 };
 
 export type RejectedRow = { line: number; reason: string; text: string };
@@ -44,7 +47,7 @@ export type ChecksFile = {
   blocker: string | null;
 };
 
-type Column = "dueDate" | "checkNumber" | "amount" | "supplierName" | "supplierCode" | "paymentNumber" | "issueDate";
+type Column = "dueDate" | "checkNumber" | "amount" | "supplierName" | "supplierCode" | "paymentNumber" | "issueDate" | "bankName";
 
 const HEADERS: HeaderSpec<Column> = {
   dueDate: ["ת. פרעון", "תאריך פרעון", "ת פרעון", "פרעון", "מועד פרעון"],
@@ -54,6 +57,7 @@ const HEADERS: HeaderSpec<Column> = {
   supplierCode: ["מס' ספק", "מספר ספק", "קוד ספק", "מס ספק"],
   paymentNumber: ["פ. תשלום", "פקודת תשלום", "מס' תשלום", "מספר תשלום"],
   issueDate: ["תאריך", "ת. הוצאה", "תאריך הוצאה", "ת. רישום"],
+  bankName: ["שם בנק", "שם הבנק", "בנק"],
 };
 
 function median(values: number[]): number {
@@ -142,6 +146,7 @@ export function parseChecksFile(text: string): ChecksFile {
       issueDate: parseFileDate(cell("issueDate")),
       checkNumber,
       paymentNumber: cell("paymentNumber") || null,
+      bankName: cell("bankName").trim().slice(0, 200) || null,
     });
   }
 

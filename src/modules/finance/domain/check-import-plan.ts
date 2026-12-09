@@ -7,11 +7,15 @@
  *   · נשארים: שיקים ידניים, סרוקים, נכנסים, מבוטלים, וכל שיק מיובא שמשתמש שינה.
  *   · שורה בקובץ שזהה לשיק שנשאר (מספר, סכום, תאריך וספק) מדולגת.
  *
- * כלל שנוסף כאן, מעבר למה שהפונקציה במסד עושה:
- *   · שורה בקובץ שמספר השיק והספק שלה שייכים לשיק שמשתמש הקליד או שינה לא נשלחת בכלל,
+ *   · שורה בקובץ שמספר השיק והספק שלה שייכים לשיק שמשתמש הקליד או שינה לא נכתבת,
  *     גם אם הסכום או התאריך שונים. בלי זה, שיק שנדחה ידנית היה חוזר מהקובץ בתאריך
  *     המקורי ונספר פעמיים. (מיפוי 02, בעיה 3 ושאלה פתוחה 5.)
  *     לאישור בעל המערכת: השינוי הידני גובר על הקובץ.
+ *
+ * מאז הגירה 0022 המסד אוכף גם את הכלל האחרון בעצמו (ורושם כמה שורות הוא הגן עליהן
+ * ב-check_import_batches.rows_protected). הקוד כאן אינו ההגנה: הוא קיים כדי שהמשתמש
+ * יראה לפני האישור אילו שורות ידולגו. שורות מוגנות לא נשלחות, ולכן בריצה רגילה
+ * המסד מדווח 0; מספר גדול מאפס אומר ששיק שונה בין התצוגה המקדימה לאישור.
  */
 import type { CheckStatus } from "./check-flow";
 import type { ParsedCheckRow } from "./checks-file";
@@ -67,6 +71,26 @@ function partyKey(c: { checkNumber: string | null; supplierId: number | null; pa
   if (!c.checkNumber) return null;
   const party = c.supplierId !== null ? `s${c.supplierId}` : `n${normalizeSupplierName(c.partyName)}`;
   return `${c.checkNumber}|${party}`;
+}
+
+/** הסיכום שהמשתמש רואה אחרי הייבוא. null: המסד לא החזיר את הנתון. */
+export function importSummary(counts: {
+  sent: number;
+  inserted: number | null;
+  protectedInPreview: number;
+  protectedByDatabase: number | null;
+}): string {
+  const saved = counts.inserted ?? counts.sent;
+  const kept = counts.protectedInPreview + (counts.protectedByDatabase ?? 0);
+  const parts = [saved === 1 ? "נשמר שיק אחד מהקובץ." : `נשמרו ${saved} שיקים מהקובץ.`];
+  if (kept > 0) {
+    parts.push(
+      kept === 1
+        ? "שיק אחד ששינית ידנית נשאר כמו שהוא."
+        : `${kept} שיקים ששינית ידנית נשארו כמו שהם.`,
+    );
+  }
+  return parts.join(" ");
 }
 
 export function planCheckImport(rows: readonly LinkedCheckRow[], existing: readonly ExistingCheck[]): CheckImportPlan {

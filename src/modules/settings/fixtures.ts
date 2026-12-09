@@ -6,10 +6,11 @@
 import type {
   AppUserRow,
   AuditRow,
+  AuthAccountRow,
   DataStatusRow,
   DirectoryRow,
   EmployeeRow,
-  PendingAccount,
+  IngestRunRow,
   SettingRow,
   StoreRow,
 } from "./types";
@@ -53,18 +54,21 @@ const employee = (id: number, over: Partial<EmployeeRow> = {}): EmployeeRow => (
   store_id: ((id - 1) % 3) + 1,
   is_active: true,
   comax_agent_code: String(100 + id),
+  hired_on: null,
+  left_on: null,
+  origin: "comax",
   ...over,
 });
 
 export const fixtureEmployees: EmployeeRow[] = [
-  employee(1, { job_role: "manager" }),
-  employee(2),
+  employee(1, { job_role: "manager", hired_on: "2021-04-01" }),
+  employee(2, { hired_on: "2023-09-10" }),
   employee(3),
   employee(4, { full_name: "עובד 4 עם שם משפחה כפול וארוך מאוד" }),
   employee(5, { job_role: "cashier" }),
   employee(6, { job_role: "technician", store_id: null }),
-  employee(7, { job_role: "driver", store_id: null, comax_agent_code: null }),
-  employee(8, { is_active: false }),
+  employee(7, { job_role: "driver", store_id: null, comax_agent_code: null, origin: "manual" }),
+  employee(8, { is_active: false, hired_on: "2022-01-16", left_on: "2026-11-30" }),
   employee(9, { job_role: "shift_lead" }),
 ];
 
@@ -96,10 +100,79 @@ export const fixtureDirectory: DirectoryRow[] = fixtureUsers.map((u) => ({
   role: u.role,
 }));
 
-/** איך תיראה רשימת הממתינים כשיהיה לה מקור. היום המסך האמיתי מקבל null. */
-export const fixturePending: PendingAccount[] = [
-  { user_id: uid(21), email: "new.person@example.com", created_at: "2026-12-09T14:20:00Z" },
-  { user_id: uid(22), email: null, created_at: "2026-12-08T10:05:00Z" },
+/**
+ * מה ש-app.list_auth_accounts() מחזירה: כל חשבון במערכת הכניסה. למשתמשים הקיימים יש
+ * שורה (has_app_user), ושניים נרשמו ועוד מחכים. מנהלת סניף ב עוד לא הפעילה אימות דו-שלבי.
+ */
+export const fixtureAccounts: AuthAccountRow[] = [
+  ...fixtureUsers.map((u, i) => ({
+    user_id: u.user_id,
+    email: i === 5 ? "a.very.long.address.for.wrapping@example-company-name.example.com" : `user${i + 1}@example.com`,
+    created_at: u.created_at,
+    last_sign_in_at: i === 4 ? null : "2026-12-09T07:15:00Z",
+    has_verified_mfa: u.role === "owner" || u.user_id === uid(3) || u.user_id === uid(5),
+    has_app_user: true,
+  })),
+  { user_id: uid(21), email: "new.person@example.com", created_at: "2026-12-09T14:20:00Z", last_sign_in_at: null, has_verified_mfa: false, has_app_user: false },
+  { user_id: uid(22), email: null, created_at: "2026-12-08T10:05:00Z", last_sign_in_at: null, has_verified_mfa: false, has_app_user: false },
+];
+
+/** מצב שבו כל מי שנרשם כבר קיבל גישה. */
+export const fixtureAccountsNoPending: AuthAccountRow[] = fixtureAccounts.filter((a) => a.has_app_user);
+
+const run = (id: number, day: number, over: Partial<IngestRunRow> = {}): IngestRunRow => {
+  const date = `2026-12-${String(day).padStart(2, "0")}`;
+  const before = `2026-12-${String(day - 1).padStart(2, "0")}`;
+  return {
+    id,
+    trigger_source: "cron",
+    status: "success",
+    started_at: `${date}T01:00:00Z`,
+    finished_at: `${date}T01:12:00Z`,
+    duration_seconds: 700 + id * 3,
+    business_date_from: before,
+    business_date_to: before,
+    failed_step: null,
+    error_message: null,
+    files_expected: 12,
+    files_pulled: 12,
+    rows_raw: 5100 + id * 37,
+    rows_core: 4700 + id * 31,
+    rows_failed: 0,
+    ...over,
+  };
+};
+
+/** הריצות האחרונות, מהחדשה לישנה: רובן הצליחו, אחת חלקית, אחת נכשלה, ואחת ידנית. */
+export const fixtureRuns: IngestRunRow[] = [
+  run(40, 10),
+  run(39, 9, { status: "partial", files_pulled: 10, rows_failed: 14, error_message: "2 of 12 expected files were not on the server" }),
+  run(38, 8, {
+    trigger_source: "manual",
+    started_at: "2026-12-08T09:40:00Z",
+    finished_at: "2026-12-08T09:51:00Z",
+    business_date_from: "2026-12-05",
+    business_date_to: "2026-12-07",
+    rows_raw: 15900,
+    rows_core: 14850,
+  }),
+  run(37, 8, {
+    status: "failed",
+    finished_at: "2026-12-08T01:01:10Z",
+    duration_seconds: 70,
+    failed_step: "pull",
+    error_message: "connect ETIMEDOUT: the file server did not answer within 60000 ms (attempt 3 of 3)",
+    files_pulled: 0,
+    rows_raw: 0,
+    rows_core: 0,
+  }),
+  ...[7, 6, 5, 4, 3, 2].map((day, i) => run(36 - i, day)),
+];
+
+/** אותה רשימה כשהריצה האחרונה עוד רצה. */
+export const fixtureRunsRunning: IngestRunRow[] = [
+  run(41, 10, { status: "running", started_at: "2026-12-10T06:20:00Z", finished_at: null, duration_seconds: null, files_pulled: 7, rows_raw: 2100, rows_core: 0 }),
+  ...fixtureRuns,
 ];
 
 export const fixtureStatusOk: DataStatusRow = {
@@ -136,13 +209,19 @@ const audit = (id: number, over: Partial<AuditRow>): AuditRow => ({
   ...over,
 });
 
+/**
+ * כל שינוי במסך נרשם פעמיים: שורת פעולה עם משפט, ושורת "שינוי של רשומה" מהטריגר,
+ * באותו רגע (112 ו-111, 110 ו-109). 107 ו-103 הם זוג שהפרש השעות ביניהם שתי שניות.
+ * 108, 106, 105 ו-104 הן שורות טריגר בלי שורת פעולה לידן, והן נשארות גלויות.
+ */
 export const fixtureAudit: AuditRow[] = [
   audit(112, { occurred_at: "2026-12-10T05:41:00Z", action: "store.classify", entity: "core.stores", summary: "מחסן חדש 107: סלקום, לא נספר במלאי" }),
   audit(111, { occurred_at: "2026-12-10T05:41:00Z", entity: "core.stores" }),
   audit(110, { occurred_at: "2026-12-09T16:02:00Z", action: "user.role_change", summary: "התפקיד של מנהלת סניף ב שונה מסוכן מכירות למנהל סניף" }),
   audit(109, { occurred_at: "2026-12-09T16:02:00Z" }),
   audit(108, { occurred_at: "2026-12-09T11:15:00Z", actor_id: uid(2), actor_role: "buyer", action: "INSERT", entity: "app.receipt_decisions" }),
-  audit(107, { occurred_at: "2026-12-09T09:30:00Z", action: "user.deactivate", summary: "עובד 8 הושבת ולא יכול להיכנס" }),
+  audit(107, { occurred_at: "2026-12-09T09:30:02Z", action: "user.deactivate", summary: "עובד 8 הושבת ולא יכול להיכנס" }),
+  audit(103, { occurred_at: "2026-12-09T09:30:00Z" }),
   audit(106, { occurred_at: "2026-12-09T01:10:00Z", actor_id: null, actor_role: null, action: "INSERT", entity: "app.check_import_batches" }),
   audit(105, { occurred_at: "2026-12-08T18:44:00Z", action: "DELETE", entity: "app.checks" }),
   audit(104, { occurred_at: "2026-12-08T13:20:00Z", actor_id: uid(99), action: "UPDATE", entity: "app.settings" }),

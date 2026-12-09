@@ -5,7 +5,9 @@ import {
   countActiveOwners,
   diffUser,
   isAccountId,
+  accountInfoById,
   mfaNote,
+  pendingAccounts,
   normalizeUserDraft,
   sortUsers,
   type UserCheckContext,
@@ -158,6 +160,37 @@ describe("sortUsers, isAccountId, mfaNote", () => {
   it("הערת אימות דו-שלבי", () => {
     expect(mfaNote(true)).toContain("חובה.");
     expect(mfaNote(false)).toContain("לא חובה");
+  });
+
+  it("הערת אימות דו-שלבי כשיודעים אם הופעל בפועל", () => {
+    expect(mfaNote(true, true)).toContain("הופעל");
+    expect(mfaNote(true, false)).toContain("עוד לא הופעל");
+    expect(mfaNote(false, false)).toContain("לא חובה");
+    expect(mfaNote(false, true)).toContain("הופעל");
+  });
+
+  it("ממתינים לאישור: רק מי שאין לו גישה, מהחדש לישן", () => {
+    const account = (id: string, over: object) => ({
+      user_id: id,
+      email: `${id.slice(-1)}@example.com`,
+      created_at: "2026-12-01T08:00:00Z",
+      last_sign_in_at: null,
+      has_verified_mfa: false,
+      has_app_user: false,
+      ...over,
+    });
+    const accounts = [
+      account(OWNER, { has_app_user: true, has_verified_mfa: true, last_sign_in_at: "2026-12-09T08:00:00Z" }),
+      account(AGENT, { created_at: "2026-12-05T08:00:00Z" }),
+      account(OWNER2, { created_at: "2026-12-08T08:00:00Z", email: null }),
+    ];
+    expect(pendingAccounts(accounts).map((a) => a.user_id)).toEqual([OWNER2, AGENT]);
+    expect(pendingAccounts([accounts[0]!])).toEqual([]);
+    expect(accountInfoById(accounts).get(OWNER)).toEqual({
+      email: `${OWNER.slice(-1)}@example.com`,
+      hasVerifiedMfa: true,
+      lastSignInAt: "2026-12-09T08:00:00Z",
+    });
   });
 });
 

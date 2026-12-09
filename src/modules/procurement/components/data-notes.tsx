@@ -9,8 +9,8 @@ export function DataNotesBlock({ notes }: { notes: DataNotes }) {
       {notes.truncated ? <p>לא כל הפריטים נטענו, ולכן הרשימה כאן חלקית. פנו למנהל המערכת.</p> : null}
       {notes.missingSettings.length > 0 ? (
         <p>
-          {notes.missingSettings.length === 1 ? "הגדרה אחת עוד לא נשמרה" : `${notes.missingSettings.length} הגדרות עוד לא נשמרו`}, והחישוב משתמש בערך הרגיל
-          שלהן. אפשר לקבוע אותן במסך ההגדרות.
+          {notes.missingSettings.length === 1 ? "הגדרה אחת חסרה במסד" : `${notes.missingSettings.length} הגדרות חסרות במסד`}: {notes.missingSettings.join(", ")}. החישוב
+          משתמש בערך הרגיל שלהן. אפשר לקבוע אותן במסך ההגדרות.
         </p>
       ) : null}
     </Notice>

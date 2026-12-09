@@ -11,13 +11,16 @@ import type { PostgrestError } from "@supabase/supabase-js";
 import { requireModule } from "@/lib/auth";
 import { createServerSupabase } from "@/lib/supabase/server";
 import { ROW_ACTIONS, SYSTEM_ACTOR, type AuditFilters } from "./domain/audit";
+import { pendingAccounts } from "./domain/users";
 import { pageRange, splitPage } from "./domain/employees";
 import type {
   AppUserRow,
   AuditRow,
+  AuthAccountRow,
   DataStatusRow,
   DirectoryRow,
   EmployeeRow,
+  IngestRunRow,
   Loaded,
   Paged,
   PendingAccount,
@@ -31,7 +34,10 @@ export const AUDIT_PAGE_SIZE = 40;
 const USER_COLUMNS = "user_id, role, store_id, employee_id, display_name, is_active, created_at, updated_at";
 const STORE_COLUMNS =
   "id, comax_code, name, short_name, kind, counts_in_inventory, is_sales_point, parent_store_id, is_active, display_order";
-const EMPLOYEE_COLUMNS = "id, full_name, job_role, store_id, is_active, comax_agent_code";
+const EMPLOYEE_COLUMNS = "id, full_name, job_role, store_id, is_active, comax_agent_code, hired_on, left_on, origin";
+const RUN_COLUMNS =
+  "id, trigger_source, status, started_at, finished_at, duration_seconds, business_date_from, business_date_to, " +
+  "failed_step, error_message, files_expected, files_pulled, rows_raw, rows_core, rows_failed";
 const AUDIT_COLUMNS = "id, occurred_at, actor_id, actor_role, action, entity, entity_id, summary";
 const STATUS_COLUMNS =
   "last_run_at, last_run_status, last_success_at, sales_through, agent_sales_through, stock_through, receipts_through, unclassified_stores, refreshed_at";
@@ -74,13 +80,26 @@ export async function getUser(userId: string): Promise<Loaded<AppUserRow | null>
 }
 
 /**
- * חשבונות שנרשמו ועוד לא קיבלו גישה. אין היום מקור לרשימה: auth.users אינו נחשף
- * ל-API, ואין view או פונקציה שמחזירים אותה לבעלים. מוחזר null ("לא זמין"), לא רשימה
- * ריקה, כדי שהמסך לא יטען שאין ממתינים. כשהמקור ייבנה, הקריאה נכנסת כאן.
+ * כל החשבונות במערכת הכניסה, דרך app.list_auth_accounts() (בעלים עם אימות דו-שלבי
+ * בלבד; שישה שדות, בלי שום סוד). null כשהקריאה נכשלה: המסך מציג אז מה שהוא יודע
+ * בלי הנתון הזה, ולא טוען שאין חשבונות.
+ */
+export async function getAuthAccounts(): Promise<AuthAccountRow[] | null> {
+  await requireModule("settings");
+  const supabase = await createServerSupabase();
+  const { data, error } = await supabase.schema("app").rpc("list_auth_accounts");
+  if (error || !Array.isArray(data)) return null;
+  return data as AuthAccountRow[];
+}
+
+/**
+ * חשבונות שנרשמו ועוד לא קיבלו גישה. null ("לא זמין") כשהקריאה נכשלה, ולא רשימה
+ * ריקה, כדי שהמסך לא יטען שאין ממתינים; אז נשארת רק הדבקת המזהה ביד.
  */
 export async function getPendingAccounts(): Promise<PendingAccount[] | null> {
   await requireModule("settings");
-  return null;
+  const accounts = await getAuthAccounts();
+  return accounts === null ? null : pendingAccounts(accounts);
 }
 
 /** שם ותפקיד לכל משתמש, כדי להציג ביומן מי עשה מה. */
@@ -176,6 +195,21 @@ export async function getDataStatus(): Promise<Loaded<DataStatusRow | null>> {
     .maybeSingle<DataStatusRow>();
   if (error) return { ok: false, message: "לא הצלחנו לקרוא את מצב הנתונים. נסה לרענן את העמוד." };
   return { ok: true, data };
+}
+
+/** 14 הריצות האחרונות של הצינור, מהחדשה לישנה (mart.ingest_runs_recent, בעלים בלבד). */
+export async function getIngestRuns(): Promise<Loaded<IngestRunRow[]>> {
+  await requireModule("settings");
+  const supabase = await createServerSupabase();
+  const { data, error } = await supabase
+    .schema("mart")
+    .from("ingest_runs_recent")
+    .select(RUN_COLUMNS)
+    .order("started_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(14)
+    .overrideTypes<IngestRunRow[], { merge: false }>();
+  return loaded(data, error, "רשימת הריצות האחרונות");
 }
 
 // ───────────────────────── יומן ─────────────────────────

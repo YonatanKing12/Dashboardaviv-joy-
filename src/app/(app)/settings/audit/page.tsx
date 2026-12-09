@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: "יומן פעולות" };
 export default async function AuditPage({
   searchParams,
 }: {
-  searchParams: Promise<{ who?: string; kind?: string; page?: string }>;
+  searchParams: Promise<{ who?: string; kind?: string; page?: string; all?: string }>;
 }) {
   await requireModule("settings");
   const filters = parseAuditFilters(await searchParams);

@@ -10,7 +10,7 @@
  *   - "סניף שמוכר יותר" מדורג לפי מכירות המוצר ב-90 הימים האחרונים (mart.product_store_stats),
  *     ואחריהן 30 הימים האחרונים. רק סניפים פעילים, ולא המחסן שהסחורה כבר נמצאת בו.
  *   - ההחלטה חלה על כל מה שנשאר בשורה (qty נשאר NULL במסד).
- *   - אחוז ההנחה נשמר בתחילת ההערה, כי לטבלת ההחלטות אין עמודה בשבילו.
+ *   - אחוז ההנחה נשמר בעמודה discount_pct (הגירה 0019), וההערה היא רק מה שהמשתמש כתב.
  *   - שורה שכבר יש עליה החלטה שממתינה לביצוע: מבטלים אותה לפני שמחליטים מחדש.
  */
 import type { DecisionAction } from "../types";
@@ -60,16 +60,13 @@ export type DecisionContext = {
   transferStoreIds: number[];
 };
 
-export type ValidDecision = { action: DecisionAction; targetStoreId: number | null; note: string | null };
-
-/** אחוז ההנחה ואחריו ההערה החופשית, כטקסט אחד. */
-export function composeNote(action: DecisionAction, discountPct: number | null | undefined, note: string | null | undefined): string | null {
-  const text = (note ?? "").trim();
-  if (action === "discount" && discountPct != null) {
-    return text ? `הנחה של ${discountPct}%. ${text}` : `הנחה של ${discountPct}%`;
-  }
-  return text || null;
-}
+export type ValidDecision = {
+  action: DecisionAction;
+  targetStoreId: number | null;
+  /** אחוז ההנחה. null בכל פעולה שאינה הנחה (המסד דוחה אחוז בפעולה אחרת). */
+  discountPct: number | null;
+  note: string | null;
+};
 
 /** בודק החלטה מול מצב השורה ומחזיר מה לכתוב, או הודעה למשתמש. */
 export function validateDecision(
@@ -99,16 +96,18 @@ export function validateDecision(
     targetStoreId = input.targetStoreId;
   }
 
+  let discountPct: number | null = null;
   if (input.action === "discount") {
     const pct = input.discountPct;
     if (pct == null || !Number.isInteger(pct) || pct < DISCOUNT_MIN_PCT || pct > DISCOUNT_MAX_PCT) {
       return { ok: false, message: `כותבים אחוז הנחה, מספר שלם בין ${DISCOUNT_MIN_PCT} ל-${DISCOUNT_MAX_PCT}.` };
     }
+    discountPct = pct;
   }
 
   return {
     ok: true,
-    decision: { action: input.action, targetStoreId, note: composeNote(input.action, input.discountPct, input.note) },
+    decision: { action: input.action, targetStoreId, discountPct, note: (input.note ?? "").trim() || null },
   };
 }
 
@@ -161,7 +160,19 @@ export function rankTransferTargets(
 }
 
 /** תיאור ההחלטה בשורה אחת, לרשימת המעקב. */
-export function decisionText(action: DecisionAction, targetStoreName: string | null): string {
+export function decisionText(action: DecisionAction, targetStoreName: string | null, discountPct: number | null = null): string {
   if (action === "transfer") return targetStoreName ? `העברה ל${targetStoreName}` : ACTION_LABELS.transfer;
+  if (action === "discount" && discountPct !== null) return `הנחה של ${discountPct}%`;
   return ACTION_LABELS[action];
+}
+
+/**
+ * שתי החלטות פתוחות על אותה שורה נדחות במסד (אינדקס ייחודי, שגיאה 23505).
+ * הבדיקה בקוד תופסת את המקרה הרגיל; זה נשאר לשתי לחיצות באותו רגע.
+ */
+export const DUPLICATE_DECISION_MESSAGE =
+  "מישהו כבר החליט על השורה הזאת לפני רגע. רעננו את המסך כדי לראות את ההחלטה.";
+
+export function isDuplicateOpenDecision(error: { code?: string | null } | null | undefined): boolean {
+  return error?.code === "23505";
 }

@@ -6,6 +6,9 @@ import {
   runStatusLabel,
   summarizeDataStatus,
   type DataStatusInput,
+  describeIngestRun,
+  durationText,
+  type IngestRunInput,
 } from "./data-status";
 
 // 10.12.2026, 08:00 בישראל
@@ -102,5 +105,72 @@ describe("dataDomains, runStatusLabel", () => {
     expect(runStatusLabel("failed")).toBe("נכשלה");
     expect(runStatusLabel(null)).toBe("עוד לא רצה");
     expect(runStatusLabel("x")).toBe("מצב לא ידוע");
+  });
+});
+
+describe("הריצות האחרונות", () => {
+  const format = { day: (value: string) => value, count: (value: number) => String(value) };
+  const run = (over: Partial<IngestRunInput> = {}): IngestRunInput => ({
+    id: 7,
+    trigger_source: "cron",
+    status: "success",
+    started_at: "2026-12-10T01:00:00Z",
+    finished_at: "2026-12-10T01:12:00Z",
+    duration_seconds: 720,
+    business_date_from: "2026-12-09",
+    business_date_to: "2026-12-09",
+    failed_step: null,
+    error_message: null,
+    files_expected: 12,
+    files_pulled: 12,
+    rows_raw: 5200,
+    rows_core: 4800,
+    rows_failed: 0,
+    ...over,
+  });
+
+  it("ריצה שהצליחה: מתי, הצליחה, כמה שורות", () => {
+    const view = describeIngestRun(run(), format);
+    expect(view).toMatchObject({ outcome: "הצליחה", tone: "positive", rows: 4800, rawError: null });
+    expect(view.details.map((d) => d.label)).toEqual(["מה הפעיל אותה", "הימים שנטענו", "משך", "קבצים", "שורות שנקראו מהקבצים"]);
+    expect(view.details.find((d) => d.label === "קבצים")?.value).toBe("12 מתוך 12");
+  });
+
+  it("ריצה שנכשלה: השלב במילים, והשגיאה הגולמית בנפרד", () => {
+    const view = describeIngestRun(
+      run({ status: "failed", failed_step: "pull", error_message: " connect ETIMEDOUT ", rows_core: 0, rows_failed: 3, files_pulled: 0 }),
+      format,
+    );
+    expect(view).toMatchObject({ outcome: "נכשלה", tone: "danger", rows: 0, rawError: "connect ETIMEDOUT" });
+    expect(view.details).toContainEqual({ label: "השלב שנכשל", value: "משיכת הקבצים מקומקס" });
+    expect(view.details).toContainEqual({ label: "שורות שנדחו", value: "3" });
+  });
+
+  it("ריצה שעוד רצה: אין מספר שורות, לא אפס", () => {
+    const view = describeIngestRun(run({ status: "running", finished_at: null, duration_seconds: null, rows_core: 0 }), format);
+    expect(view.rows).toBeNull();
+    expect(view.tone).toBe("neutral");
+    expect(view.details.some((d) => d.label === "משך")).toBe(false);
+  });
+
+  it("כמה ימים, מצב לא מוכר ושלב לא מוכר", () => {
+    const view = describeIngestRun(
+      run({ status: "odd", business_date_from: "2026-12-01", trigger_source: "backfill", failed_step: "x" }),
+      format,
+    );
+    expect(view.tone).toBe("warning");
+    expect(view.details).toContainEqual({ label: "הימים שנטענו", value: "2026-12-01 עד 2026-12-09" });
+    expect(view.details).toContainEqual({ label: "מה הפעיל אותה", value: "השלמת ימים קודמים" });
+    expect(view.details).toContainEqual({ label: "השלב שנכשל", value: "x" });
+  });
+
+  it("משך במילים", () => {
+    expect(durationText(null)).toBeNull();
+    expect(durationText(40)).toBe("פחות מדקה");
+    expect(durationText(60)).toBe("דקה");
+    expect(durationText(720)).toBe("12 דקות");
+    expect(durationText(3600)).toBe("שעה");
+    expect(durationText(3900)).toBe("שעה ו-5 דקות");
+    expect(durationText(7260)).toBe("2 שעות ו-דקה");
   });
 });

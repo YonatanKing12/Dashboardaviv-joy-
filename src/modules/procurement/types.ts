@@ -1,6 +1,6 @@
 /**
  * טיפוסי השורות של מודול הרכש, כתובים ידנית לפי קובצי ההגירה:
- * mart.product_overview (0013 + 0015), app.purchase_orders, app.purchase_order_lines,
+ * mart.product_overview (0013 + 0015, is_pseudo: 0019), app.purchase_orders, app.purchase_order_lines,
  * app.product_settings, app.supplier_offers (0011), app.settings (0007).
  * וגם הטיפוסים שהמסכים מקבלים מ-queries.ts.
  */
@@ -24,6 +24,8 @@ export type ProductOverviewRow = {
   last_unit_cost: number | string | null;
   last_supplier_id: number | null;
   last_supplier_name: string | null;
+  /** פריט חשבונאי שאינו סחורה (למשל טרייד-אין). מסונן בשאילתה, ולכן תמיד false במה שמגיע. */
+  is_pseudo: boolean;
 };
 
 export type OrderStatus = "draft" | "sent" | "received" | "canceled";
@@ -166,4 +168,20 @@ export type SettingView = {
 export type SettingsData = {
   fields: SettingView[];
   canEdit: boolean;
+};
+
+/** פריט שסומן "לא להזמין יותר", לרשימה שממנה מחזירים אותו להצעות. */
+export type ExcludedProductView = {
+  productId: number;
+  name: string;
+  itemCode: string | null;
+  reason: string | null;
+  /** מתי סומן (או עודכן לאחרונה). */
+  updatedAt: string | null;
+};
+
+export type ExcludedData = {
+  items: ExcludedProductView[];
+  /** יש יותר פריטים מסומנים ממה שמוצג. */
+  truncated: boolean;
 };

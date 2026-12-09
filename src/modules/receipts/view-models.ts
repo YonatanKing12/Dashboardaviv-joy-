@@ -13,6 +13,8 @@ export type FollowUp = {
   line: ReceiptLine;
   action: DecisionAction;
   targetStoreName: string | null;
+  /** אחוז ההנחה שהוחלט עליו. null כשההחלטה אינה הנחה. */
+  discountPct: number | null;
   note: string | null;
   decidedByName: string | null;
   decidedAt: string | null;

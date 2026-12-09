@@ -16,8 +16,10 @@ const ROLE_HINTS: Record<Role, string> = {
 type UserFormProps = {
   /** המשתמש שעורכים. בלי זה הטופס נותן גישה לחשבון חדש. */
   user?: { userId: string; displayName: string; role: Role; storeId: number | null; employeeId: number | null; isActive: boolean };
-  /** חשבונות שממתינים לאישור, או null כשאין למסך רשימה כזאת. */
+  /** חשבונות שממתינים לאישור. null: הרשימה לא נטענה, ומדביקים מזהה ביד. */
   pending?: Array<{ id: string; label: string }> | null;
+  /** האם המשתמש הפעיל אימות דו-שלבי בפועל. null: לא ידוע (או חשבון חדש). */
+  mfaVerified?: boolean | null;
   stores: Option[];
   employees: Option[];
   /** המשתמש עורך את עצמו: התפקיד נעול. */
@@ -26,7 +28,7 @@ type UserFormProps = {
   backHref: string;
 };
 
-export function UserForm({ user, pending = null, stores, employees, isSelf = false, action, backHref }: UserFormProps) {
+export function UserForm({ user, pending = null, mfaVerified = null, stores, employees, isSelf = false, action, backHref }: UserFormProps) {
   const isNew = !user;
   const [accountId, setAccountId] = useState(pending?.[0]?.id ?? "");
   const [displayName, setDisplayName] = useState(user?.displayName ?? "");
@@ -55,7 +57,7 @@ export function UserForm({ user, pending = null, stores, employees, isSelf = fal
             </Select>
           </Field>
         ) : (
-          <Field label="מזהה החשבון" hint="36 תווים, כפי שהוא מופיע ברשימת המשתמשים של מערכת הכניסה.">
+          <Field label="מזהה החשבון" hint="36 תווים, כפי שהוא מופיע ברשימת המשתמשים של מערכת הכניסה. נדרש רק כי רשימת הממתינים לא נטענה.">
             <Input
               dir="ltr"
               className="num text-sm"
@@ -117,7 +119,7 @@ export function UserForm({ user, pending = null, stores, employees, isSelf = fal
 
       <p className="text-sm text-ink-muted">
         <span className="font-medium text-ink">אימות דו-שלבי: </span>
-        {mfaNote(requiresMfa(role))}
+        {mfaNote(requiresMfa(role), mfaVerified)}
       </p>
 
       <FormError message={error} />

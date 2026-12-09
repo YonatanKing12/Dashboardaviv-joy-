@@ -98,8 +98,8 @@ function manualRows(today: IsoDate): LedgerRow[] {
   return [
     row(1, 1, -3, "bank_transfer", 0, "4000.00" as unknown as number, "העברה בנקאית: מקדמה על הזמנה", "774411"),
     row(2, 1, -40, "opening_balance", "2500.00" as unknown as number, 0, "יתרת פתיחה"),
-    row(3, 5, -10, "adjustment", 0, 1850, "זיכוי"),
-    row(4, 3, -2, "other", 0, 900, "כרטיס אשראי"),
+    row(3, 5, -10, "credit_note", 0, 1850, "זיכוי"),
+    row(4, 3, -2, "credit_card", 0, 900, "כרטיס אשראי"),
   ];
 }
 
