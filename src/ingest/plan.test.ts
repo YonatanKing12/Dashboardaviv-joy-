@@ -45,14 +45,16 @@ describe("identifyFile", () => {
     expect(identifyFile("ItrotStore_Prt_01.11.26.txt")?.kind).toBe("prt_itrot_store");
   });
 
-  it("270 הן תעודות כניסה ו-470 תעודות העברה; קובצי הכותרת וההחזרות לספק נוחתים ב-raw", () => {
+  it("270 הן תעודות כניסה ו-470 תעודות העברה; הכול מפוענח חוץ מכותרות 270, שמבנן לא ידוע", () => {
     expect(identifyFile("Lines_270Doc_08.11.26.txt")).toMatchObject({ kind: "doc270_lines", date: "2026-11-08" });
     expect(identifyFile("Doc270_Lines_08.11.26.txt")?.def.registered).toBe(true);
     expect(identifyFile("Header_270Doc_08.11.26.txt")).toMatchObject({ kind: "doc270_header", def: { handling: "land", registered: true } });
-    expect(identifyFile("Header_470Doc_08.11.26.txt")).toMatchObject({ kind: "doc470_header", def: { handling: "land", registered: true } });
+    expect(identifyFile("Header_470Doc_08.11.26.txt")).toMatchObject({ kind: "doc470_header", def: { handling: "parse", registered: true } });
+    expect(identifyFile("DailyBuy_08.11.26.txt")?.def.handling).toBe("parse");
+    expect(identifyFile("Doc270_Lines_08.11.26.txt")?.def.handling).toBe("parse");
     expect(identifyFile("Lines_470Doc_08.11.26.txt")?.kind).toBe("doc470_lines");
     expect(identifyFile("Header_HechzerSpk_08.11.26.txt")).toMatchObject({ kind: "hechzer_spk_header", def: { registered: true } });
-    expect(identifyFile("Lines_HechzerSpk_08.11.26.txt")?.def).toMatchObject({ handling: "land", registered: true });
+    expect(identifyFile("Lines_HechzerSpk_08.11.26.txt")?.def).toMatchObject({ handling: "parse", registered: true });
   });
 
   it("קובץ לא מוכר, תאריך פגום וקבצים אסורים", () => {
@@ -191,6 +193,36 @@ describe("planWork: קובץ היתרות", () => {
     expect(outside.days.flatMap((d) => d.files.map((x) => x.kind))).toEqual(["daily_sales"]);
     const inside = planWork(files, [], { today: TODAY, lookbackDays: 3, range: { from: "2026-11-01", to: "2026-11-05" } });
     expect(inside.days.map((d) => d.date)).toEqual(["2026-11-01", "2026-11-05"]);
+  });
+});
+
+describe("קובצי תעודות שנחתו ולא פוענחו", () => {
+  const OLD = "Doc270_Lines_02.11.26.txt";
+  const OLD_BUY = "DailyBuy_02.11.26.txt";
+  const options = { today: TODAY, lookbackDays: 3 };
+
+  it("נמשכים שוב כל עוד הם בשרת, גם מחוץ לימים האחרונים", () => {
+    const files = [f(OLD), f(OLD_BUY), f("DailySales_02.11.26.txt")];
+    const landedOnly: LandedFile[] = [
+      { ...landed("doc270_lines", "2026-11-02"), parseStatus: "landed" },
+      { ...landed("daily_buy", "2026-11-02"), parseStatus: "failed" },
+      landed("daily_sales", "2026-11-02"),
+    ];
+    const plan = planWork(files, landedOnly, options);
+    expect(plan.days).toHaveLength(1);
+    expect(plan.days[0]?.files.map((x) => x.kind)).toEqual(["daily_buy", "doc270_lines"]);
+  });
+
+  it("קובץ שפוענח אינו נמשך שוב, וקובץ אחר שנחת בלבד (אין לו מפענח) אינו נמשך שוב", () => {
+    const files = [f(OLD), f("Htnu_02.11.26.txt")];
+    const done: LandedFile[] = [landed("doc270_lines", "2026-11-02"), { ...landed("htnu", "2026-11-02"), parseStatus: "landed" }];
+    expect(planWork(files, done, options).days).toEqual([]);
+  });
+
+  it("שמות הקבצים שאינם ברשימת הסוגים מוחזרים ממוינים", () => {
+    const plan = planWork([f("Zzz.txt"), f("Idx.txt"), f("Store.txt")], [], options);
+    expect(plan.ignored).toBe(2);
+    expect(plan.ignoredNames).toEqual(["Idx.txt", "Zzz.txt"]);
   });
 });
 

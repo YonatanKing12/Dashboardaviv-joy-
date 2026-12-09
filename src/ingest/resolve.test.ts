@@ -8,20 +8,30 @@ import {
   planSupplierUpserts,
   resolveDailySales,
   resolveProductSuppliers,
+  resolveReceipts,
   resolveSaleLines,
   resolveStockSnapshot,
+  resolveSupplierReturns,
+  resolveTransfers,
+  returnMovements,
   snapshotDate,
   unitCostsOn,
   unknownItemIds,
   type ProductCostRow,
 } from "./resolve";
 import type {
+  DailyBuyRow,
   DailySaleRow,
   KupaHeaderRow,
   KupaLineRow,
   ProductSupplierRow,
+  ReceiptLineRow,
   StockBalanceRow,
+  SupplierReturnHeaderRow,
+  SupplierReturnLineRow,
   SupplierRow,
+  TransferHeaderRow,
+  TransferLineRow,
   UnitCost,
 } from "./types";
 
@@ -465,6 +475,357 @@ describe("resolveProductSuppliers", () => {
       { product_id: 100, supplier_id: 71, is_primary: false },
     ]);
     expect(issues).toEqual([{ lineNo: 2, severity: "warning", reason: expect.stringContaining("שני ספקים ראשיים") }]);
+  });
+});
+
+describe("resolveReceipts: תעודות כניסה מ-Doc270_Lines ומ-DailyBuy", () => {
+  // מזהה פנימי של ספק בקומקס → מזהה במסד
+  const supplierIds = new Map([
+    [151, 70],
+    [204, 71],
+  ]);
+  const ctx = { fileDate: DATE, storeIds, productIds, supplierIds };
+  let n = 0;
+  const line = (docNumber: number, docLineNo: number, item: number, qty: number, total: number, docId = docNumber - 2000000): ReceiptLineRow => ({
+    lineNo: ++n,
+    docNumber,
+    docLineNo,
+    comaxItemId: item,
+    qty,
+    lineTotal: total,
+    comaxDocId: docId,
+  });
+  const buy = (store: number, item: number, qty: number, value: number, supplier: number, buyDate = DATE): DailyBuyRow => ({
+    lineNo: ++n,
+    comaxStoreId: store,
+    buyDate,
+    comaxItemId: item,
+    qty,
+    value,
+    comaxSupplierId: supplier,
+  });
+
+  it("המחסן והספק נגזרים מ-DailyBuy; התאריך הוא תאריך הקובץ; עלות היחידה היא הסכום נטו חלקי הכמות", () => {
+    const out = resolveReceipts(
+      [line(2709001, 1, 1001, 12, 780), line(2709001, 2, 1002, 3, 100)],
+      [buy(3, 1001, 12, 780, 151), buy(3, 1002, 3, 100, 151)],
+      [],
+      ctx,
+    );
+    expect(out.lineIssues).toEqual([]);
+    expect(out.buyIssues).toEqual([]);
+    expect(out.docs).toEqual([
+      {
+        comax_doc_type: "270",
+        comax_doc_id: 709001,
+        doc_number: "2709001",
+        kind: "receipt",
+        supplier_id: 70,
+        store_id: 10,
+        received_on: DATE,
+        total_cost: 880,
+        lines: [
+          { line_no: 1, product_id: 100, qty: 12, unit_cost: 65 },
+          { line_no: 2, product_id: 101, qty: 3, unit_cost: 33.3333 },
+        ],
+      },
+    ]);
+  });
+
+  it("שתי תעודות באותו יום למחסנים ולספקים שונים, ושתי תעודות לאותו מחסן ופריט", () => {
+    const out = resolveReceipts(
+      [line(2709001, 1, 1001, 2, 20), line(2709002, 1, 1002, 5, 50), line(2709003, 1, 1001, 3, 30)],
+      [buy(3, 1001, 5, 50, 151), buy(12, 1002, 5, 50, 204)],
+      [],
+      ctx,
+    );
+    expect(out.docs.map((d) => [d.doc_number, d.store_id, d.supplier_id])).toEqual([
+      ["2709001", 10, 70],
+      ["2709002", 11, 71],
+      ["2709003", 10, 70],
+    ]);
+    expect(out.buyIssues).toEqual([]);
+  });
+
+  it("אותו פריט נכנס למחסן אחד והוחזר לספק ממחסן אחר: ההחזרה יורדת מ-DailyBuy ואינה מבלבלת", () => {
+    const out = resolveReceipts(
+      [line(2709001, 1, 1001, 2, 20)],
+      [buy(3, 1001, 2, 20, 151), buy(12, 1001, -1, -10, 151)],
+      [{ comaxStoreId: 12, comaxItemId: 1001, qty: -1, value: -10 }],
+      ctx,
+    );
+    expect(out.docs).toHaveLength(1);
+    expect(out.docs[0]).toMatchObject({ store_id: 10, supplier_id: 70 });
+    expect(out.buyIssues).toEqual([]);
+  });
+
+  it("כניסה והחזרה של אותו פריט באותו מחסן: DailyBuy נטו, והתעודה עדיין מזוהה", () => {
+    const out = resolveReceipts(
+      [line(2709001, 1, 1001, 1, 10)],
+      [buy(3, 1001, 0, 0, 151)],
+      [{ comaxStoreId: 3, comaxItemId: 1001, qty: -1, value: -10 }],
+      ctx,
+    );
+    expect(out.docs).toHaveLength(1);
+    expect(out.lineIssues).toEqual([]);
+    expect(out.buyIssues).toEqual([]);
+  });
+
+  it("פריט שנכנס באותו יום לשני מחסנים: תעודה שזוהתה מצמצמת את האפשרויות של האחרת", () => {
+    const out = resolveReceipts(
+      [line(2709002, 1, 1001, 4, 40), line(2709001, 1, 1001, 2, 20), line(2709001, 2, 1002, 1, 10)],
+      [buy(3, 1001, 2, 20, 151), buy(3, 1002, 1, 10, 151), buy(12, 1001, 4, 40, 151)],
+      [],
+      ctx,
+    );
+    expect(out.docs.map((d) => [d.doc_number, d.store_id])).toEqual([
+      ["2709002", 11],
+      ["2709001", 10],
+    ]);
+    expect(out.lineIssues).toEqual([]);
+    expect(out.buyIssues).toEqual([]);
+  });
+
+  it("הכמות מכריעה: תעודה אינה משויכת למחסן שקיבל פחות ממה שיש בה", () => {
+    const out = resolveReceipts(
+      [line(2709001, 1, 1001, 6, 60), line(2709002, 1, 1001, 2, 20)],
+      [buy(3, 1001, 2, 20, 151), buy(12, 1001, 6, 60, 204)],
+      [],
+      ctx,
+    );
+    expect(out.docs.map((d) => [d.doc_number, d.store_id, d.supplier_id])).toEqual([
+      ["2709001", 11, 71],
+      ["2709002", 10, 70],
+    ]);
+  });
+
+  it("שתי תעודות זהות לשני מחסנים: אי אפשר להכריע, ואף אחת לא נכתבת", () => {
+    const out = resolveReceipts(
+      [line(2709001, 1, 1001, 2, 20), line(2709002, 1, 1001, 2, 20)],
+      [buy(3, 1001, 2, 20, 151), buy(12, 1001, 2, 20, 151)],
+      [],
+      ctx,
+    );
+    expect(out.docs).toEqual([]);
+    expect(out.lineIssues).toHaveLength(2);
+    expect(out.lineIssues.every((i) => i.severity === "rejected" && i.reason.includes("אי אפשר להכריע"))).toBe(true);
+    // שתי שורות ה-DailyBuy נשארות בלי הסבר, וזה נרשם.
+    expect(out.buyIssues.map((i) => i.severity)).toEqual(["warning", "warning"]);
+  });
+
+  it("פריט שאינו ב-DailyBuy, או שיש לו שם רק שורה בלי ספק: התעודה כולה נדחית, שורה שורה", () => {
+    const out = resolveReceipts(
+      [line(2709001, 1, 1001, 2, 20), line(2709001, 2, 1002, 1, 10), line(2709002, 1, 1002, 1, 10)],
+      [buy(3, 1001, 2, 20, 151), buy(3, 1002, 2, 0, 0)],
+      [],
+      ctx,
+    );
+    expect(out.docs).toEqual([]);
+    expect(out.lineIssues).toHaveLength(3);
+    expect(out.lineIssues.every((i) => i.severity === "rejected" && i.reason.includes("לא נכתבה"))).toBe(true);
+    expect(out.lineIssues[0]?.reason).toContain("1002");
+  });
+
+  it("שורות התעודה מתאימות לספקים שונים: נדחית", () => {
+    const out = resolveReceipts(
+      [line(2709001, 1, 1001, 2, 20), line(2709001, 2, 1002, 1, 10)],
+      [buy(3, 1001, 2, 20, 151), buy(3, 1002, 1, 10, 204)],
+      [],
+      ctx,
+    );
+    expect(out.docs).toEqual([]);
+    expect(out.lineIssues).toHaveLength(2);
+  });
+
+  it("מחסן או ספק שאינם רשומים: התעודה נדחית ולא נכתבת למחסן או לספק אחר", () => {
+    const unknownStore = resolveReceipts([line(2709001, 1, 1001, 2, 20)], [buy(4, 1001, 2, 20, 151)], [], ctx);
+    expect(unknownStore.docs).toEqual([]);
+    expect(unknownStore.lineIssues[0]?.reason).toContain("המחסן 4");
+    const unknownSupplier = resolveReceipts([line(2709001, 1, 1001, 2, 20)], [buy(3, 1001, 2, 20, 999)], [], ctx);
+    expect(unknownSupplier.docs).toEqual([]);
+    expect(unknownSupplier.lineIssues[0]?.reason).toContain("999");
+  });
+
+  it("כמות שאינה חיובית או פריט לא רשום: השורה נדחית, ושאר התעודה נכתבת", () => {
+    const out = resolveReceipts(
+      [line(2709001, 1, 1001, 2, 20), line(2709001, 2, 1002, -1, -10), line(2709001, 3, 7777, 1, 5)],
+      [buy(3, 1001, 2, 20, 151), buy(3, 1002, 1, 10, 151), buy(3, 7777, 1, 5, 151)],
+      [],
+      ctx,
+    );
+    expect(out.docs[0]?.lines).toEqual([{ line_no: 1, product_id: 100, qty: 2, unit_cost: 10 }]);
+    expect(out.docs[0]?.total_cost).toBe(20);
+    expect(out.lineIssues.map((i) => i.severity)).toEqual(["rejected", "rejected"]);
+  });
+
+  it("אי-התאמה בין DailyBuy לתעודות נרשמת כאזהרה על DailyBuy; שורה בלי ספק אינה נבדקת", () => {
+    const out = resolveReceipts(
+      [line(2709001, 1, 1001, 2, 20)],
+      [buy(3, 1001, 5, 50, 151), buy(12, 1002, 19, 0, 0)],
+      [],
+      ctx,
+    );
+    expect(out.docs).toHaveLength(1);
+    expect(out.buyIssues).toHaveLength(1);
+    expect(out.buyIssues[0]).toMatchObject({ severity: "warning" });
+    expect(out.buyIssues[0]?.reason).toContain("1001");
+  });
+
+  it("שורת DailyBuy מיום אחר נדחית ואינה משמשת", () => {
+    const out = resolveReceipts([line(2709001, 1, 1001, 2, 20)], [buy(3, 1001, 2, 20, 151, "2026-11-07")], [], ctx);
+    expect(out.docs).toEqual([]);
+    expect(out.buyIssues[0]).toMatchObject({ severity: "rejected" });
+    expect(out.lineIssues).toHaveLength(1);
+  });
+
+  it("מזהה פנימי אחד עם שני מספרי תעודה: נדחה", () => {
+    const out = resolveReceipts(
+      [line(2709001, 1, 1001, 1, 10, 500), line(2709002, 2, 1001, 1, 10, 500)],
+      [buy(3, 1001, 2, 20, 151)],
+      [],
+      ctx,
+    );
+    expect(out.docs).toEqual([]);
+    expect(out.lineIssues).toHaveLength(2);
+  });
+
+  it("בלי שורות: שום תעודה, ושום שגיאה", () => {
+    expect(resolveReceipts([], [], [], ctx)).toEqual({ docs: [], lineIssues: [], buyIssues: [] });
+  });
+});
+
+describe("resolveSupplierReturns: החזרות לספק", () => {
+  const supplierIds = new Map([[151, 70]]);
+  const ctx = { fileDate: DATE, storeIds, productIds, supplierIds };
+  const header = (lineNo: number, docNumber: number, supplier = 151, store = 12, docDate = DATE): SupplierReturnHeaderRow => ({
+    lineNo,
+    docNumber,
+    docDate,
+    comaxSupplierId: supplier,
+    comaxStoreId: store,
+  });
+  const line = (lineNo: number, docNumber: number, item: number, qty: number, total: number): SupplierReturnLineRow => ({
+    lineNo,
+    docNumber,
+    docLineNo: 1,
+    comaxItemId: item,
+    qty,
+    lineTotal: total,
+  });
+
+  it("הכמות נכתבת חיובית, והסוג מסמן שזו החזרה; המחסן והספק מהכותרת", () => {
+    const out = resolveSupplierReturns([header(1, 2719001)], [line(1, 2719001, 1001, -2, -130)], ctx);
+    expect(out.headerIssues).toEqual([]);
+    expect(out.lineIssues).toEqual([]);
+    expect(out.docs).toEqual([
+      {
+        comax_doc_type: "hechzer_spk",
+        comax_doc_id: 2719001,
+        doc_number: "2719001",
+        kind: "supplier_return",
+        supplier_id: 70,
+        store_id: 11,
+        received_on: DATE,
+        total_cost: 130,
+        lines: [{ line_no: 1, product_id: 100, qty: 2, unit_cost: 65 }],
+      },
+    ]);
+  });
+
+  it("שורה בכמות חיובית (תעודה שמבטלת החזרה) אינה נכתבת ונרשמת, והתעודה שלה אינה נכתבת", () => {
+    const out = resolveSupplierReturns(
+      [header(1, 2719001), header(2, 2719002)],
+      [line(1, 2719001, 1001, -1, 0), line(2, 2719002, 1001, 1, 0)],
+      ctx,
+    );
+    expect(out.docs.map((d) => d.doc_number)).toEqual(["2719001"]);
+    expect(out.docs[0]?.lines[0]).toMatchObject({ qty: 1, unit_cost: 0 });
+    expect(out.lineIssues).toHaveLength(1);
+    expect(out.lineIssues[0]?.reason).toContain("מבטלת");
+    expect(out.headerIssues).toEqual([{ lineNo: 2, severity: "warning", reason: expect.stringContaining("2719002") }]);
+  });
+
+  it("ספק, מחסן או תאריך שאינם תקינים: התעודה נדחית, והשורות שלה מקבלות את הסיבה", () => {
+    const out = resolveSupplierReturns(
+      [header(1, 2719001, 999), header(2, 2719002, 151, 4), header(3, 2719003, 151, 12, "2026-11-07")],
+      [line(1, 2719001, 1001, -1, -5), line(2, 2719002, 1001, -1, -5), line(3, 2719003, 1001, -1, -5), line(4, 2719004, 1001, -1, -5)],
+      ctx,
+    );
+    expect(out.docs).toEqual([]);
+    expect(out.headerIssues).toHaveLength(3);
+    expect(out.lineIssues).toHaveLength(4);
+    expect(out.lineIssues[3]?.reason).toContain("אינה בקובץ הכותרות");
+  });
+
+  it("returnMovements: כל שורות ההחזרה עם המחסן שבכותרת, כולל שורות שלא ייכתבו", () => {
+    expect(
+      returnMovements([header(1, 2719001), header(2, 2719002, 151, 3)], [line(1, 2719001, 1001, -1, -5), line(2, 2719002, 1002, 1, 0), line(3, 2719009, 1002, -1, 0)]),
+    ).toEqual([
+      { comaxStoreId: 12, comaxItemId: 1001, qty: -1, value: -5 },
+      { comaxStoreId: 3, comaxItemId: 1002, qty: 1, value: 0 },
+    ]);
+  });
+});
+
+describe("resolveTransfers: תעודות העברה", () => {
+  // מחסן 6 הוא מחסן איזון הספירות.
+  const stores = new Map([...storeIds, [6, 12]]);
+  const ctx = { fileDate: DATE, storeIds: stores, productIds, adjustmentStoreIds: new Set([6]) };
+  const header = (lineNo: number, docId: number, from: number, to: number, docDate = DATE): TransferHeaderRow => ({
+    lineNo,
+    docNumber: 4710000 + docId,
+    docDate,
+    fromComaxStoreId: from,
+    toComaxStoreId: to,
+    comaxDocId: docId,
+  });
+  const line = (lineNo: number, docId: number, docLineNo: number, item: number, qty: number): TransferLineRow => ({
+    lineNo,
+    docNumber: 4710000 + docId,
+    docLineNo,
+    comaxItemId: item,
+    qty,
+    comaxDocId: docId,
+  });
+
+  it("עמודה 4 היא מחסן המקור ועמודה 5 מחסן היעד; שורה לכל שורת תעודה", () => {
+    const out = resolveTransfers([header(1, 801, 12, 3)], [line(1, 801, 1, 1001, 3), line(2, 801, 2, 1002, 1)], ctx);
+    expect(out.headerIssues).toEqual([]);
+    expect(out.lineIssues).toEqual([]);
+    expect(out.rows).toEqual([
+      { comax_doc_id: 801, line_no: 1, transfer_date: DATE, from_store_id: 11, to_store_id: 10, product_id: 100, qty: 3 },
+      { comax_doc_id: 801, line_no: 2, transfer_date: DATE, from_store_id: 11, to_store_id: 10, product_id: 101, qty: 1 },
+    ]);
+    expect(out).toMatchObject({ adjustmentDocs: 0, adjustmentLines: 0 });
+  });
+
+  it("תעודה מול מחסן איזון הספירות היא תיקון ספירה: נספרת, אינה נכתבת ואינה שגיאה", () => {
+    const out = resolveTransfers(
+      [header(1, 801, 3, 6), header(2, 802, 6, 12), header(3, 803, 3, 12)],
+      [line(1, 801, 1, 1001, -4), line(2, 801, 2, 1002, 4), line(3, 802, 1, 1001, 1), line(4, 803, 1, 1001, 2)],
+      ctx,
+    );
+    expect(out.rows.map((r) => r.comax_doc_id)).toEqual([803]);
+    expect(out).toMatchObject({ adjustmentDocs: 2, adjustmentLines: 3, headerIssues: [], lineIssues: [] });
+  });
+
+  it("מחסן לא מוכר, תאריך אחר, שורה בלי כותרת ופריט לא רשום נדחים עם הסיבה", () => {
+    const out = resolveTransfers(
+      [header(1, 801, 4, 3), header(2, 802, 3, 12, "2026-11-07"), header(3, 803, 3, 12)],
+      [line(1, 801, 1, 1001, 1), line(2, 802, 1, 1001, 1), line(3, 899, 1, 1001, 1), line(4, 803, 1, 7777, 1), line(5, 803, 2, 1001, 1)],
+      ctx,
+    );
+    expect(out.rows.map((r) => [r.comax_doc_id, r.line_no])).toEqual([[803, 2]]);
+    expect(out.headerIssues.map((i) => i.lineNo)).toEqual([1, 2]);
+    expect(out.lineIssues.map((i) => i.lineNo)).toEqual([1, 2, 3, 4]);
+    expect(out.lineIssues[0]?.reason).toContain("מחסן לא מוכר");
+    expect(out.lineIssues[2]?.reason).toContain("אינה בקובץ הכותרות");
+  });
+
+  it("בלי מחסן איזון מסומן, תעודות מול מחסן 6 נכתבות כהעברות רגילות", () => {
+    const out = resolveTransfers([header(1, 801, 3, 6)], [line(1, 801, 1, 1001, -4)], { ...ctx, adjustmentStoreIds: new Set() });
+    expect(out.rows).toHaveLength(1);
+    expect(out.rows[0]).toMatchObject({ to_store_id: 12, qty: -4 });
   });
 });
 

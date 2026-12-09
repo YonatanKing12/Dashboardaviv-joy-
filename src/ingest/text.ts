@@ -71,13 +71,14 @@ export function parseDecimal(value: string | undefined): number | null {
 
 /**
  * תאריך מקומקס ל-YYYY-MM-DD. מתקבלים: "2026-08-12", "2026-08-12 11:38:00",
+ * "2026-08-12 11:38:00.000" (כך בכותרות התעודות),
  * "12/08/2026", "12.08.26". תאריך שאינו קיים בלוח (31/02) נדחה.
  */
 export function parseComaxDate(value: string | undefined): string | null {
   if (value === undefined) return null;
   const v = value.trim();
   let y: number, m: number, d: number;
-  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$/.exec(v);
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?)?$/.exec(v);
   const local = /^(\d{1,2})[./](\d{1,2})[./](\d{2}|\d{4})$/.exec(v);
   if (iso) {
     [y, m, d] = [Number(iso[1]), Number(iso[2]), Number(iso[3])];
@@ -98,4 +99,8 @@ export function round2(n: number): number {
 
 export function round3(n: number): number {
   return Math.round((n + Number.EPSILON) * 1000) / 1000;
+}
+
+export function round4(n: number): number {
+  return Math.round((n + Number.EPSILON) * 10000) / 10000;
 }

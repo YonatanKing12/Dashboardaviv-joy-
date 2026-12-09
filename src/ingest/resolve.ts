@@ -18,10 +18,11 @@
  */
 import { addDays, israelDate } from "./dates";
 import { belongsToFileDate, isPseudoItemCode } from "./row-policy";
-import { round2, round3 } from "./text";
+import { round2, round3, round4 } from "./text";
 import type {
   AgentRow,
   CostKind,
+  DailyBuyRow,
   DailySaleRow,
   KupaHeaderRow,
   KupaLineRow,
@@ -29,12 +30,19 @@ import type {
   ProductRow,
   ProductSupplierCoreRow,
   ProductSupplierRow,
+  ReceiptDocCore,
+  ReceiptLineRow,
   SaleLineCoreRow,
   SalesDailyCoreRow,
   StockBalanceRow,
   StockDailyCoreRow,
   StoreRow,
+  SupplierReturnHeaderRow,
+  SupplierReturnLineRow,
   SupplierRow,
+  TransferCoreRow,
+  TransferHeaderRow,
+  TransferLineRow,
   UnitCost,
 } from "./types";
 
@@ -310,9 +318,431 @@ export function resolveStockSnapshot(
   return { rows, issues, zeroRows };
 }
 
+// ───────────────────────── תעודות כניסה והחזרות לספק ─────────────────────────
+
+/** סוג המסמך שנרשם ב-core.receipts. להחזרות אין מספר סוג מאומת, ולכן שם משפחת הקבצים. */
+export const RECEIPT_DOC_TYPE = "270";
+export const SUPPLIER_RETURN_DOC_TYPE = "hechzer_spk";
+
+/** תנועת החזרה לספק כפי שהיא בקבצים: מחסן, פריט, כמות ושווי עם סימן. */
+export type ReturnMovement = { comaxStoreId: number; comaxItemId: number; qty: number; value: number };
+
+/**
+ * כל שורות ההחזרה של היום, עם המחסן שבכותרת שלהן. משמש רק להסבר של DailyBuy (שהוא
+ * נטו מהחזרות), ולכן כולל גם שורות שלא ייכתבו ל-core, כמו תעודה שמבטלת החזרה.
+ */
+export function returnMovements(
+  headers: readonly SupplierReturnHeaderRow[],
+  lines: readonly SupplierReturnLineRow[],
+): ReturnMovement[] {
+  const storeOf = new Map(headers.map((h) => [h.docNumber, h.comaxStoreId]));
+  const out: ReturnMovement[] = [];
+  for (const l of lines) {
+    const comaxStoreId = storeOf.get(l.docNumber);
+    if (comaxStoreId !== undefined) out.push({ comaxStoreId, comaxItemId: l.comaxItemId, qty: l.qty, value: l.lineTotal });
+  }
+  return out;
+}
+
+const QTY_TOLERANCE = 0.0005;
+
+/**
+ * Doc270_Lines + DailyBuy → תעודות כניסה ל-core.receipts ול-core.receipt_lines.
+ *
+ * בשורות התעודה אין מחסן ואין ספק, וקובץ הכותרות לא מגיע. שניהם נגזרים מ-DailyBuy של
+ * אותו יום. מה שנבדק מול הקבצים האמיתיים (114 צירופים מתוך 114, ארבעה ימים): לכל מחסן
+ * ופריט שיש להם ספק, הכמות והשווי ב-DailyBuy שווים בדיוק לסך שורות ה-270 שנכנסו למחסן
+ * הזה ועוד שורות ההחזרה לספק. מכאן הכלל:
+ *   1. מ-DailyBuy מורידים את ההחזרות לספק של היום (המחסן והפריט שלהן ידועים), ונשארת
+ *      לכל מחסן, פריט וספק הכמות שנכנסה בתעודות כניסה.
+ *   2. צירוף (מחסן, ספק) מתאים לתעודה אם לכל פריט שלה נשארה שם כמות שמכסה את הכמות
+ *      שבתעודה. כשיש בדיוק צירוף אחד כזה, הוא המחסן והספק של התעודה, והכמויות שלה
+ *      יורדות ממה שנשאר.
+ *   3. חוזרים על 2 עד שאין התקדמות: תעודה שזוהתה מצמצמת את האפשרויות של האחרות (למשל
+ *      כשאותו פריט נכנס באותו יום לשני מחסנים).
+ * תעודה שנשארת בלי צירוף, או עם יותר מאחד, אינה נכתבת, וכל שורותיה נרשמות כשגיאה עם
+ * ההסבר. היא לעולם לא נכתבת למחסן או לספק "הסביר ביותר". 33 התעודות שנצפו זוהו כולן.
+ *
+ * התאריך הוא תאריך הקובץ. עלות היחידה היא סכום השורה נטו חלקי הכמות.
+ * בסוף, כל שורת DailyBuy שיש בה ספק ונשארה בה כמות שלא הוסברה נרשמת כאזהרה על DailyBuy.
+ */
+export function resolveReceipts(
+  lines: readonly ReceiptLineRow[],
+  buys: readonly DailyBuyRow[],
+  returns: readonly ReturnMovement[],
+  ctx: { fileDate: string; storeIds: IdMap; productIds: IdMap; supplierIds: IdMap },
+): { docs: ReceiptDocCore[]; lineIssues: ParseIssue[]; buyIssues: ParseIssue[] } {
+  const lineIssues: ParseIssue[] = [];
+  const buyIssues: ParseIssue[] = [];
+
+  // ── מה נכנס לכל מחסן בתעודות כניסה: DailyBuy פחות ההחזרות ──
+  type Net = { lineNo: number; comaxStoreId: number; comaxItemId: number; comaxSupplierId: number; qty: number; left: number };
+  const net = new Map<string, Net>();
+  for (const b of buys) {
+    if (!belongsToFileDate(b.buyDate, ctx.fileDate)) {
+      buyIssues.push(rejected(b.lineNo, `תאריך השורה (${b.buyDate}) שונה מתאריך הקובץ (${ctx.fileDate})`));
+      continue;
+    }
+    net.set(`${b.comaxStoreId}|${b.comaxItemId}`, {
+      lineNo: b.lineNo,
+      comaxStoreId: b.comaxStoreId,
+      comaxItemId: b.comaxItemId,
+      comaxSupplierId: b.comaxSupplierId,
+      qty: b.qty,
+      left: b.qty,
+    });
+  }
+  for (const r of returns) {
+    const row = net.get(`${r.comaxStoreId}|${r.comaxItemId}`);
+    if (!row) continue;
+    row.qty -= r.qty;
+    row.left -= r.qty;
+  }
+  const rowsByItem = new Map<number, Net[]>();
+  for (const row of net.values()) {
+    if (row.comaxSupplierId === 0) continue;
+    const list = rowsByItem.get(row.comaxItemId);
+    if (list) list.push(row);
+    else rowsByItem.set(row.comaxItemId, [row]);
+  }
+
+  // ── התעודות ──
+  type Pending = { comaxDocId: number; docLines: ReceiptLineRow[]; need: Map<number, number>; label: string };
+  const byDoc = new Map<number, ReceiptLineRow[]>();
+  for (const l of lines) {
+    const list = byDoc.get(l.comaxDocId);
+    if (list) list.push(l);
+    else byDoc.set(l.comaxDocId, [l]);
+  }
+  const rejectDoc = (doc: Pending, reason: string) => {
+    for (const l of doc.docLines) lineIssues.push(rejected(l.lineNo, `${doc.label}: ${reason}. התעודה לא נכתבה`));
+  };
+
+  let pending: Pending[] = [];
+  for (const [comaxDocId, docLines] of byDoc) {
+    const first = docLines[0];
+    if (!first) continue;
+    const need = new Map<number, number>();
+    for (const l of docLines) need.set(l.comaxItemId, (need.get(l.comaxItemId) ?? 0) + Math.max(l.qty, 0));
+    const doc: Pending = { comaxDocId, docLines, need, label: `תעודה ${first.docNumber}` };
+    if (docLines.some((l) => l.docNumber !== first.docNumber)) {
+      rejectDoc(doc, `המזהה הפנימי ${comaxDocId} מופיע עם יותר ממספר תעודה אחד`);
+      continue;
+    }
+    pending.push(doc);
+  }
+
+  /** הצירופים (מחסן, ספק) שבהם נשארה לכל פריט של התעודה כמות שמכסה אותה. */
+  const pairsFor = (doc: Pending): { pairs: Net[]; missingItem: number | null } => {
+    let common: Map<string, Net> | null = null;
+    for (const [item, qty] of doc.need) {
+      const here = new Map<string, Net>();
+      for (const row of rowsByItem.get(item) ?? []) {
+        if (row.left > QTY_TOLERANCE && row.left >= qty - QTY_TOLERANCE) here.set(`${row.comaxStoreId}|${row.comaxSupplierId}`, row);
+      }
+      if (here.size === 0) return { pairs: [], missingItem: item };
+      if (common === null) common = here;
+      else for (const key of [...common.keys()]) if (!here.has(key)) common.delete(key);
+    }
+    return { pairs: common ? [...common.values()] : [], missingItem: null };
+  };
+
+  const placed = new Map<number, Net>(); // מזהה תעודה → הצירוף שלה
+  for (let progress = true; progress && pending.length > 0; ) {
+    progress = false;
+    const still: Pending[] = [];
+    for (const doc of pending) {
+      const { pairs } = pairsFor(doc);
+      const [pair] = pairs;
+      if (pairs.length !== 1 || !pair) {
+        still.push(doc);
+        continue;
+      }
+      placed.set(doc.comaxDocId, pair);
+      for (const [item, qty] of doc.need) {
+        const row = net.get(`${pair.comaxStoreId}|${item}`);
+        if (row) row.left -= qty;
+      }
+      progress = true;
+    }
+    pending = still;
+  }
+  for (const doc of pending) {
+    const { pairs, missingItem } = pairsFor(doc);
+    if (missingItem !== null) {
+      rejectDoc(
+        doc,
+        `לפריט ${missingItem} אין ב-DailyBuy של ${ctx.fileDate} כניסה עם ספק שמכסה את הכמות, ולכן המחסן והספק של התעודה אינם ידועים`,
+      );
+    } else if (pairs.length === 0) {
+      rejectDoc(doc, "לפי DailyBuy השורות שלה נכנסו למחסנים או מספקים שונים, ולכן המחסן והספק שלה אינם ידועים");
+    } else {
+      rejectDoc(doc, `לפי DailyBuy יש ${pairs.length} צירופים אפשריים של מחסן וספק, ואי אפשר להכריע ביניהם`);
+    }
+  }
+
+  const docs: ReceiptDocCore[] = [];
+  for (const [comaxDocId, docLines] of byDoc) {
+    const pair = placed.get(comaxDocId);
+    const first = docLines[0];
+    if (!pair || !first) continue;
+    const label = `תעודה ${first.docNumber}`;
+    const storeId = ctx.storeIds.get(pair.comaxStoreId);
+    const supplierId = ctx.supplierIds.get(pair.comaxSupplierId);
+    if (storeId === undefined || supplierId === undefined) {
+      const reason =
+        storeId === undefined
+          ? `המחסן ${pair.comaxStoreId} אינו רשום כמספר פנימי של אף מחסן`
+          : `ספק עם מזהה פנימי ${pair.comaxSupplierId} אינו רשום בספקים`;
+      for (const l of docLines) lineIssues.push(rejected(l.lineNo, `${label}: ${reason}. התעודה לא נכתבה`));
+      continue;
+    }
+
+    const docRows: ReceiptDocCore["lines"] = [];
+    let total = 0;
+    for (const l of docLines) {
+      if (l.qty <= 0) {
+        lineIssues.push(rejected(l.lineNo, `${label}: כמות שאינה חיובית (${l.qty}) בתעודת כניסה. השורה לא נכתבה`));
+        continue;
+      }
+      if (l.lineTotal < 0) {
+        lineIssues.push(rejected(l.lineNo, `${label}: סכום שורה שלילי (${l.lineTotal}). השורה לא נכתבה`));
+        continue;
+      }
+      const productId = ctx.productIds.get(l.comaxItemId);
+      if (productId === undefined) {
+        lineIssues.push(rejected(l.lineNo, `פריט ${l.comaxItemId} אינו רשום במוצרים`));
+        continue;
+      }
+      docRows.push({
+        line_no: l.docLineNo,
+        product_id: productId,
+        qty: round3(l.qty),
+        unit_cost: round4(l.lineTotal / l.qty),
+      });
+      total += l.lineTotal;
+    }
+    if (docRows.length === 0) continue;
+    docs.push({
+      comax_doc_type: RECEIPT_DOC_TYPE,
+      comax_doc_id: comaxDocId,
+      doc_number: String(first.docNumber),
+      kind: "receipt",
+      supplier_id: supplierId,
+      store_id: storeId,
+      received_on: ctx.fileDate,
+      total_cost: round2(total),
+      lines: docRows,
+    });
+  }
+
+  // ── בדיקת התיישבות: כל כניסה עם ספק ב-DailyBuy אמורה להיות מוסברת בתעודות ──
+  for (const row of net.values()) {
+    if (row.comaxSupplierId === 0 || Math.abs(row.left) <= QTY_TOLERANCE) continue;
+    buyIssues.push({
+      lineNo: row.lineNo,
+      severity: "warning",
+      reason: `פריט ${row.comaxItemId} במחסן ${row.comaxStoreId}: לפי DailyBuy נכנסו ${round3(row.qty)} (אחרי החזרות), ובתעודות הכניסה שזוהו ${round3(row.qty - row.left)}`,
+    });
+  }
+  return { docs, lineIssues, buyIssues };
+}
+
+/**
+ * HechzerSpk_Header + HechzerSpk_Lines → תעודות החזרה לספק (kind = 'supplier_return').
+ * המחסן והספק נמצאים בכותרת. בקובץ הכמות והסכום שליליים; ב-core הכמות חיובית והסוג
+ * מסמן שזו החזרה. שורה בכמות שאינה שלילית (נצפתה בתעודה שמבטלת החזרה) אינה נכתבת
+ * ונרשמת כאזהרה: איך לרשום ביטול של החזרה לא הוגדר, וההחזרה שבוטלה נשארת רשומה.
+ */
+export function resolveSupplierReturns(
+  headers: readonly SupplierReturnHeaderRow[],
+  lines: readonly SupplierReturnLineRow[],
+  ctx: { fileDate: string; storeIds: IdMap; productIds: IdMap; supplierIds: IdMap },
+): { docs: ReceiptDocCore[]; headerIssues: ParseIssue[]; lineIssues: ParseIssue[] } {
+  const headerIssues: ParseIssue[] = [];
+  const lineIssues: ParseIssue[] = [];
+  type Doc = { header: SupplierReturnHeaderRow; storeId: number; supplierId: number; rows: ReceiptDocCore["lines"]; total: number };
+  const docs = new Map<number, Doc>();
+  const badDocs = new Map<number, string>();
+
+  for (const h of headers) {
+    const fail = (reason: string) => {
+      headerIssues.push(rejected(h.lineNo, reason));
+      badDocs.set(h.docNumber, reason);
+    };
+    if (!belongsToFileDate(h.docDate, ctx.fileDate)) {
+      fail(`תאריך התעודה (${h.docDate}) שונה מתאריך הקובץ (${ctx.fileDate})`);
+      continue;
+    }
+    const storeId = ctx.storeIds.get(h.comaxStoreId);
+    if (storeId === undefined) {
+      fail(unknownStoreReason(h.comaxStoreId));
+      continue;
+    }
+    const supplierId = ctx.supplierIds.get(h.comaxSupplierId);
+    if (supplierId === undefined) {
+      fail(`ספק עם מזהה פנימי ${h.comaxSupplierId} אינו רשום בספקים`);
+      continue;
+    }
+    docs.set(h.docNumber, { header: h, storeId, supplierId, rows: [], total: 0 });
+  }
+
+  for (const l of lines) {
+    const doc = docs.get(l.docNumber);
+    if (!doc) {
+      const why = badDocs.get(l.docNumber);
+      lineIssues.push(
+        rejected(l.lineNo, why ? `התעודה ${l.docNumber} נדחתה: ${why}` : `התעודה ${l.docNumber} אינה בקובץ הכותרות`),
+      );
+      continue;
+    }
+    if (l.qty >= 0) {
+      // אזהרה ולא דחייה: זה אירוע רגיל בקומקס (נצפה פעם אחת בארבעה ימים), ודחייה הייתה
+      // מסמנת את הריצה כחלקית בכל פעם שמבטלים החזרה. השורה נרשמת ב-raw.parse_errors.
+      lineIssues.push({
+        lineNo: l.lineNo,
+        severity: "warning",
+        reason: `תעודה ${l.docNumber}: כמות שאינה שלילית (${l.qty}) בתעודת החזרה לספק; ייתכן שהיא מבטלת החזרה. השורה לא נכתבה`,
+      });
+      continue;
+    }
+    if (l.lineTotal > 0) {
+      lineIssues.push(rejected(l.lineNo, `תעודה ${l.docNumber}: סכום חיובי (${l.lineTotal}) בשורת החזרה. השורה לא נכתבה`));
+      continue;
+    }
+    const productId = ctx.productIds.get(l.comaxItemId);
+    if (productId === undefined) {
+      lineIssues.push(rejected(l.lineNo, `פריט ${l.comaxItemId} אינו רשום במוצרים`));
+      continue;
+    }
+    doc.rows.push({
+      line_no: l.docLineNo,
+      product_id: productId,
+      qty: round3(-l.qty),
+      unit_cost: round4(l.lineTotal / l.qty),
+    });
+    doc.total += -l.lineTotal;
+  }
+
+  const out: ReceiptDocCore[] = [];
+  for (const doc of docs.values()) {
+    if (doc.rows.length === 0) {
+      headerIssues.push({
+        lineNo: doc.header.lineNo,
+        severity: "warning",
+        reason: `לתעודה ${doc.header.docNumber} אין אף שורה תקינה, ולכן היא לא נכתבה`,
+      });
+      continue;
+    }
+    out.push({
+      comax_doc_type: SUPPLIER_RETURN_DOC_TYPE,
+      comax_doc_id: doc.header.docNumber,
+      doc_number: String(doc.header.docNumber),
+      kind: "supplier_return",
+      supplier_id: doc.supplierId,
+      store_id: doc.storeId,
+      received_on: ctx.fileDate,
+      total_cost: round2(doc.total),
+      lines: doc.rows,
+    });
+  }
+  return { docs: out, headerIssues, lineIssues };
+}
+
+// ───────────────────────── תעודות העברה ─────────────────────────
+
+/**
+ * Doc470_Header + Doc470_Lines → core.transfers, שורה לכל שורת תעודה.
+ * תעודה שאחד הצדדים שלה הוא מחסן איזון ספירות (adjustmentStoreIds, מספרים פנימיים של
+ * קומקס) היא תיקון ספירת מלאי ולא העברה: היא נספרת ואינה נכתבת, וזו אינה שגיאה.
+ * הכמות נכתבת עם הסימן שבקובץ. מחיר לא נכתב (ראו parsers/transfers.ts).
+ */
+export function resolveTransfers(
+  headers: readonly TransferHeaderRow[],
+  lines: readonly TransferLineRow[],
+  ctx: { fileDate: string; storeIds: IdMap; productIds: IdMap; adjustmentStoreIds: ReadonlySet<number> },
+): {
+  rows: TransferCoreRow[];
+  headerIssues: ParseIssue[];
+  lineIssues: ParseIssue[];
+  adjustmentDocs: number;
+  adjustmentLines: number;
+} {
+  const headerIssues: ParseIssue[] = [];
+  const lineIssues: ParseIssue[] = [];
+  type Doc = { fromStoreId: number; toStoreId: number };
+  const docs = new Map<number, Doc>();
+  const badDocs = new Map<number, string>();
+  const adjustments = new Set<number>();
+
+  for (const h of headers) {
+    const fail = (reason: string) => {
+      headerIssues.push(rejected(h.lineNo, reason));
+      badDocs.set(h.comaxDocId, reason);
+    };
+    if (!belongsToFileDate(h.docDate, ctx.fileDate)) {
+      fail(`תאריך התעודה (${h.docDate}) שונה מתאריך הקובץ (${ctx.fileDate})`);
+      continue;
+    }
+    if (ctx.adjustmentStoreIds.has(h.fromComaxStoreId) || ctx.adjustmentStoreIds.has(h.toComaxStoreId)) {
+      adjustments.add(h.comaxDocId);
+      continue;
+    }
+    const fromStoreId = ctx.storeIds.get(h.fromComaxStoreId);
+    if (fromStoreId === undefined) {
+      fail(unknownStoreReason(h.fromComaxStoreId));
+      continue;
+    }
+    const toStoreId = ctx.storeIds.get(h.toComaxStoreId);
+    if (toStoreId === undefined) {
+      fail(unknownStoreReason(h.toComaxStoreId));
+      continue;
+    }
+    docs.set(h.comaxDocId, { fromStoreId, toStoreId });
+  }
+
+  const rows: TransferCoreRow[] = [];
+  let adjustmentLines = 0;
+  for (const l of lines) {
+    if (adjustments.has(l.comaxDocId)) {
+      adjustmentLines += 1;
+      continue;
+    }
+    const doc = docs.get(l.comaxDocId);
+    if (!doc) {
+      const why = badDocs.get(l.comaxDocId);
+      lineIssues.push(
+        rejected(l.lineNo, why ? `התעודה ${l.docNumber} נדחתה: ${why}` : `התעודה ${l.docNumber} אינה בקובץ הכותרות`),
+      );
+      continue;
+    }
+    const productId = ctx.productIds.get(l.comaxItemId);
+    if (productId === undefined) {
+      lineIssues.push(rejected(l.lineNo, `פריט ${l.comaxItemId} אינו רשום במוצרים`));
+      continue;
+    }
+    rows.push({
+      comax_doc_id: l.comaxDocId,
+      line_no: l.docLineNo,
+      transfer_date: ctx.fileDate,
+      from_store_id: doc.fromStoreId,
+      to_store_id: doc.toStoreId,
+      product_id: productId,
+      qty: round3(l.qty),
+    });
+  }
+  return { rows, headerIssues, lineIssues, adjustmentDocs: adjustments.size, adjustmentLines };
+}
+
 // ───────────────────────── קובצי אב ─────────────────────────
 
-export type ExistingStore = { id: number; comaxCode: number; comaxStoreId: number | null };
+export type ExistingStore = {
+  id: number;
+  comaxCode: number;
+  comaxStoreId: number | null;
+  /** מחסן טכני שמולו נרשמים תיקוני ספירת מלאי (core.stores.is_stock_adjustment). */
+  isStockAdjustment?: boolean;
+};
 export type StoreUpsert = { comax_code: number; comax_store_id: number; name: string };
 
 /**

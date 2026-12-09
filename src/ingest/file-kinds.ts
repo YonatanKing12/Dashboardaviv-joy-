@@ -14,9 +14,9 @@
  * ממה שנצפה בשרת (Header_KupaDoc מול KupaDoc_Header, Lines_270Doc מול Doc270_Lines,
  * Sochens מול Sochen). לכן לכל סוג יש כמה תבניות שם, וכולן מתקבלות.
  *
- * מה כל תעודה, לפי אותה הזמנה (לא אומת מול קובץ): 270 = תעודות כניסה,
- * 470 = תעודות העברה. המסמכים הישנים (COMAX_SFTP_FINDINGS) הניחו הפוך; ההזמנה גוברת,
- * וכך רשום גם היעד (core_target) של שני הסוגים במרשם שבמסד.
+ * מה כל תעודה: 270 = תעודות כניסה, 470 = תעודות העברה. כך לפי ההזמנה, וכך אומת מול
+ * הקבצים (9/12/2026): שורות ה-270 מתיישבות עם DailyBuy, וקובצי ה-470 עם DailyInventory.
+ * המסמכים הישנים (COMAX_SFTP_FINDINGS) הניחו הפוך.
  *
  * registered: false = סוג שעוד לא רשום ב-raw.file_kinds, ו-ingest.begin_file() ידחה
  * אותו. קובץ כזה מזוהה ומדווח בכל ריצה, אבל לא נוחת עד שתתווסף לו שורה במרשם
@@ -93,16 +93,20 @@ export const FILE_KINDS: readonly FileKindDef[] = [
   def("daily_inventory", "dated", "land", ["DailyInventory_{date}.txt"]),
   // יתרות לפי פריט ומחסן: תמונת המלאי. קובץ אחד לחודש, שקומקס כותב מחדש (ראו SNAPSHOT_KINDS).
   def("prt_itrot_store", "dated", "parse", ["Prt_ItrotStore_{date}.txt", "ItrotStore_Prt_{date}.txt"]),
-  def("daily_buy", "dated", "land", ["DailyBuy_{date}.txt"]),
-  // תעודות כניסה (270). כאן יתחבר המפענח של תעודות הכניסה: parsers/receipts.ts.
-  def("doc270_lines", "dated", "land", ["Doc270_Lines_{date}.txt", "Lines_270Doc_{date}.txt"]),
+  // קניות לפי מחסן, פריט וספק: סיכום יומי של תעודות הכניסה. ממנו נגזרים המחסן והספק של כל תעודה.
+  def("daily_buy", "dated", "parse", ["DailyBuy_{date}.txt"]),
+  // תעודות כניסה (270): parsers/receipts.ts. בשורות אין מחסן, ספק או תאריך.
+  def("doc270_lines", "dated", "parse", ["Doc270_Lines_{date}.txt", "Lines_270Doc_{date}.txt"]),
+  // קובץ הכותרות של 270 לא הגיע מעולם (נכון ל-9/12/2026), ולכן מבנהו לא ידוע. אם יגיע, ינחת בלבד.
   def("doc270_header", "dated", "land", ["Doc270_Header_{date}.txt", "Header_270Doc_{date}.txt"]),
-  // תעודות העברה (470).
-  def("doc470_lines", "dated", "land", ["Doc470_Lines_{date}.txt", "Lines_470Doc_{date}.txt"]),
-  def("doc470_header", "dated", "land", ["Doc470_Header_{date}.txt", "Header_470Doc_{date}.txt"]),
-  // החזרות לספק.
-  def("hechzer_spk_header", "dated", "land", ["HechzerSpk_Header_{date}.txt", "Header_HechzerSpk_{date}.txt"]),
-  def("hechzer_spk_lines", "dated", "land", ["HechzerSpk_Lines_{date}.txt", "Lines_HechzerSpk_{date}.txt"]),
+  // תעודות העברה בין מחסנים (470): parsers/transfers.ts. כולל תיקוני ספירת מלאי, שאינם נכתבים.
+  def("doc470_lines", "dated", "parse", ["Doc470_Lines_{date}.txt", "Lines_470Doc_{date}.txt"]),
+  def("doc470_header", "dated", "parse", ["Doc470_Header_{date}.txt", "Header_470Doc_{date}.txt"]),
+  // החזרות לספק: parsers/receipts.ts.
+  def("hechzer_spk_header", "dated", "parse", ["HechzerSpk_Header_{date}.txt", "Header_HechzerSpk_{date}.txt"]),
+  def("hechzer_spk_lines", "dated", "parse", ["HechzerSpk_Lines_{date}.txt", "Lines_HechzerSpk_{date}.txt"]),
+  // יומן הנהלת החשבונות (חובה וזכות). אין לו שימוש, ויש בו שמות לקוחות בעמודת הפרטים:
+  // מומלץ להעביר ל-"blocked" ולכבות במרשם. ההחלטה של בעל המערכת, ועוד לא התקבלה.
   def("htnu", "dated", "land", ["Htnu_{date}.txt"]),
 ];
 
@@ -111,6 +115,20 @@ export const FILE_KINDS: readonly FileKindDef[] = [
  * שוב בכל ריצה רגילה גם אחרי שנחתו, אחרת המלאי היה נשאר כפי שהיה בנחיתה הראשונה.
  */
 export const SNAPSHOT_KINDS: readonly FileKind[] = ["prt_itrot_store"];
+
+/**
+ * קובצי התעודות (כניסה, החזרה לספק, העברה). קומקס מוחק אותם מהשרת אחרי כמה ימים, ולכן
+ * קובץ כזה שנחת ב-raw ולא פוענח (נחת לפני שהיה לו מפענח, או שהפענוח נכשל) נמשך שוב
+ * בכל ריצה כל עוד הוא בשרת, גם כשהוא מחוץ לימים האחרונים.
+ */
+export const DOCUMENT_KINDS: readonly FileKind[] = [
+  "daily_buy",
+  "doc270_lines",
+  "hechzer_spk_header",
+  "hechzer_spk_lines",
+  "doc470_header",
+  "doc470_lines",
+];
 
 /** קובצי התנועות שבלעדיהם יום נחשב חסר. */
 export const REQUIRED_DAILY_KINDS: readonly FileKind[] = ["daily_sales", "kupa_doc_header", "kupa_doc_lines"];

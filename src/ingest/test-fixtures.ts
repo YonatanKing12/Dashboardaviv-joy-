@@ -88,3 +88,79 @@ export function stockRow(
 /** מזהה פנימי שונה בכוונה מהמספר המוצג. */
 export const SUPPLIERS = file(supplierRow(151, 10031, "ספק לדוגמה א"), supplierRow(204, 10058, "ספק לדוגמה ב"));
 export const PRT_SPK = file(prtSpkRow(1001, 151, true), prtSpkRow(1001, 204, false), prtSpkRow(1002, 204, true));
+
+/** מספר תעודה כפי שקומקס כותב אותו: מרופד ברווחים לרוחב 30. */
+export function paddedDoc(docNumber: number | string): string {
+  return String(docNumber).padEnd(30, " ");
+}
+
+/** שורת Doc270_Lines ב-11 עמודות: תעודה, שורה, פריט, כמות, מחיר, הנחה, סכום, קבוע, מע"מ, ריק, מזהה פנימי. */
+export function receiptLineRow(
+  docNumber: number | string,
+  lineNo: number | string,
+  item: number | string,
+  qty: string,
+  price: string,
+  total: string,
+  docId: number | string,
+  vat = ".0000",
+) {
+  return [paddedDoc(docNumber), lineNo, item, qty, price, ".0000", total, "2", vat, "", docId];
+}
+
+/** שורת DailyBuy ב-8 עמודות: מחסן, תאריך, פריט, כמות, שווי, ספק (מזהה פנימי; 0 = בלי ספק), קבוע, ריק. */
+export function dailyBuyRow(
+  store: number | string,
+  date: string,
+  item: number | string,
+  qty: string,
+  value: string,
+  supplierInternalId: number | string,
+) {
+  return [store, date, item, qty, value, supplierInternalId, "2", ""];
+}
+
+/** שורת HechzerSpk_Header ב-11 עמודות: תעודה, תאריך ושעה, ספק (מזהה פנימי), מחסן, ריק, חמישה סכומים, קבוע. */
+export function returnHeaderRow(
+  docNumber: number | string,
+  date: string,
+  supplierInternalId: number | string,
+  store: number | string,
+  amount = ".0000",
+) {
+  return [paddedDoc(docNumber), `${date} 14:21:00.000`, supplierInternalId, store, "", amount, ".0000", amount, ".0000", amount, "2"];
+}
+
+/** שורת HechzerSpk_Lines ב-9 עמודות. בהחזרה הכמות והסכום שליליים. */
+export function returnLineRow(
+  docNumber: number | string,
+  lineNo: number | string,
+  item: number | string,
+  qty: string,
+  price: string,
+  total: string,
+) {
+  return [paddedDoc(docNumber), lineNo, item, qty, price, ".0000", total, "2", ".0000"];
+}
+
+/** שורת Doc470_Header ב-8 עמודות: תעודה, תאריך ושעה, ריק, מחסן מקור, מחסן יעד, סכום, קבוע, מזהה פנימי. */
+export function transferHeaderRow(
+  docNumber: number | string,
+  date: string,
+  fromStore: number | string,
+  toStore: number | string,
+  docId: number | string,
+) {
+  return [paddedDoc(docNumber), `${date} 09:03:00.000`, "", fromStore, toStore, ".0000", "2", docId];
+}
+
+/** שורת Doc470_Lines ב-10 עמודות: תעודה, שורה, פריט, כמות, מחיר, הנחה, סכום, קבוע, מע"מ, מזהה פנימי. */
+export function transferLineRow(
+  docNumber: number | string,
+  lineNo: number | string,
+  item: number | string,
+  qty: string,
+  docId: number | string,
+) {
+  return [paddedDoc(docNumber), lineNo, item, qty, ".0000", ".0000", ".0000", "2", ".0000", docId];
+}

@@ -10,13 +10,15 @@
  *   - קובץ היתרות (SNAPSHOT_KINDS) נושא בשמו את ה-1 בחודש, וקומקס כותב אותו מחדש
  *     במהלך החודש. לכן הקובץ של החודש הנוכחי ושל החודש הקודם נבדק שוב בכל ריצה
  *     רגילה, גם כשהתאריך שבשמו כבר מחוץ לימים האחרונים.
+ *   - קובץ תעודות (DOCUMENT_KINDS) שנחת ולא פוענח נמשך שוב כל עוד הוא בשרת, כדי
+ *     שתעודות שנחתו לפני שהיה להן מפענח לא יאבדו כשקומקס ימחק את הקובץ.
  *   - בהשלמת טווח מפורש נמשכים כל הקבצים שבטווח, ורק הם.
  *   - יום שעבר ואין לו קובצי מכירות, לא בשרת ולא ב-raw, מדווח כחסר. היום עצמו לא
  *     נחשב חסר: ייתכן שקומקס עוד לא ייצא אותו.
  */
 import { addDays, eachDate } from "./dates";
 import type { LandedFile } from "./db/port";
-import { FILE_KINDS, identifyFile, REQUIRED_DAILY_KINDS, SNAPSHOT_KINDS, type FileKind } from "./file-kinds";
+import { DOCUMENT_KINDS, FILE_KINDS, identifyFile, REQUIRED_DAILY_KINDS, SNAPSHOT_KINDS, type FileKind } from "./file-kinds";
 import type { FtpFileInfo } from "./ftp/client";
 
 export type DateRange = { from: string; to: string };
@@ -38,6 +40,8 @@ export type WorkPlan = {
   missing: { kind: FileKind; date: string }[];
   /** קבצים בשרת שאינם ברשימת הסוגים. לא נוגעים בהם. */
   ignored: number;
+  /** השמות שלהם, ממוינים. נרשמים בריצה, כדי שיהיה תיעוד של מה שקומקס שולח בפועל. */
+  ignoredNames: string[];
   /** קבצים חסומים (מידע אישי) שנמצאו בשרת ולא יורדו. */
   blocked: string[];
   /** קבצים מוכרים שהסוג שלהם עוד לא רשום ב-raw.file_kinds, ולכן לא נוחתים. */
@@ -84,6 +88,11 @@ export function planWork(
 ): WorkPlan {
   const window = checkWindow(options);
   const landedKeys = new Set(landed.map((f) => landedKey(f.kind, f.businessDate)));
+  const notParsed = new Set(
+    landed
+      .filter((f) => DOCUMENT_KINDS.includes(f.kind) && (f.parseStatus === "landed" || f.parseStatus === "failed"))
+      .map((f) => landedKey(f.kind, f.businessDate)),
+  );
   const snapshotsFrom = firstOfPreviousMonth(options.today);
 
   const masters: PlannedFile[] = [];
@@ -91,12 +100,12 @@ export function planWork(
   const onServer = new Set<string>();
   const blocked: string[] = [];
   const unregistered: string[] = [];
-  let ignored = 0;
+  const ignoredNames: string[] = [];
 
   for (const file of listing) {
     const id = identifyFile(file.name);
     if (!id) {
-      ignored += 1;
+      ignoredNames.push(file.name);
       continue;
     }
     if (id.def.handling === "blocked") {
@@ -118,7 +127,7 @@ export function planWork(
     const liveSnapshot = SNAPSHOT_KINDS.includes(id.kind) && id.date >= snapshotsFrom;
     const wanted = options.range
       ? inWindow
-      : inWindow || liveSnapshot || !landedKeys.has(landedKey(id.kind, id.date));
+      : inWindow || liveSnapshot || !landedKeys.has(landedKey(id.kind, id.date)) || notParsed.has(landedKey(id.kind, id.date));
     if (!wanted) continue;
 
     const planned: PlannedFile = {
@@ -150,5 +159,14 @@ export function planWork(
     }
   }
 
-  return { window, masters, days, missing, ignored, blocked, unregistered: unregistered.sort() };
+  return {
+    window,
+    masters,
+    days,
+    missing,
+    ignored: ignoredNames.length,
+    ignoredNames: ignoredNames.sort(),
+    blocked,
+    unregistered: unregistered.sort(),
+  };
 }

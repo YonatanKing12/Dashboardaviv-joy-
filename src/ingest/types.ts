@@ -166,6 +166,95 @@ export type StockDailyCoreRow = {
   stock_value: number | null;
 };
 
+// ───────────────────────── תעודות: כניסה, החזרה לספק, העברה ─────────────────────────
+
+/** שורה מ-Doc270_Lines_{date}.txt: שורת תעודת כניסה. אין בה מחסן, ספק או תאריך. */
+export type ReceiptLineRow = {
+  lineNo: number;
+  docNumber: number; // עמודה 1: מספר התעודה המוצג
+  docLineNo: number; // עמודה 2: מספר השורה בתעודה
+  comaxItemId: number; // עמודה 3
+  qty: number; // עמודה 4, חיובית
+  lineTotal: number; // עמודה 7: סכום השורה נטו (בלי מע"מ, אחרי הנחה)
+  comaxDocId: number; // עמודה 11: המזהה הפנימי של התעודה
+};
+
+/** שורה מ-DailyBuy_{date}.txt: סך הכניסות של פריט למחסן ביום, נטו מהחזרות. */
+export type DailyBuyRow = {
+  lineNo: number;
+  comaxStoreId: number; // עמודה 1
+  buyDate: string; // עמודה 2
+  comaxItemId: number; // עמודה 3
+  qty: number; // עמודה 4, עם סימן
+  value: number; // עמודה 5, עם סימן, נטו
+  comaxSupplierId: number; // עמודה 6: מזהה פנימי של הספק. 0 = בלי ספק
+};
+
+/** כותרת מ-HechzerSpk_Header_{date}.txt: תעודת החזרה לספק. */
+export type SupplierReturnHeaderRow = {
+  lineNo: number;
+  docNumber: number; // עמודה 1
+  docDate: string; // עמודה 2
+  comaxSupplierId: number; // עמודה 3: מזהה פנימי של הספק
+  comaxStoreId: number; // עמודה 4
+};
+
+/** שורה מ-HechzerSpk_Lines_{date}.txt. הכמות והסכום עם סימן: שליליים בהחזרה. */
+export type SupplierReturnLineRow = {
+  lineNo: number;
+  docNumber: number; // עמודה 1
+  docLineNo: number; // עמודה 2
+  comaxItemId: number; // עמודה 3
+  qty: number; // עמודה 4
+  lineTotal: number; // עמודה 7
+};
+
+/** כותרת מ-Doc470_Header_{date}.txt: תעודת העברה בין מחסנים. */
+export type TransferHeaderRow = {
+  lineNo: number;
+  docNumber: number; // עמודה 1
+  docDate: string; // עמודה 2
+  fromComaxStoreId: number; // עמודה 4: המחסן שממנו יצאה הסחורה
+  toComaxStoreId: number; // עמודה 5: המחסן שקיבל אותה
+  comaxDocId: number; // עמודה 8: המזהה הפנימי של התעודה
+};
+
+/** שורה מ-Doc470_Lines_{date}.txt. */
+export type TransferLineRow = {
+  lineNo: number;
+  docNumber: number; // עמודה 1
+  docLineNo: number; // עמודה 2
+  comaxItemId: number; // עמודה 3
+  qty: number; // עמודה 4, עם סימן
+  comaxDocId: number; // עמודה 10
+};
+
+export type ReceiptKind = "receipt" | "supplier_return";
+
+/** תעודה שלמה ל-core.receipts ול-core.receipt_lines. */
+export type ReceiptDocCore = {
+  comax_doc_type: string;
+  comax_doc_id: number;
+  doc_number: string;
+  kind: ReceiptKind;
+  supplier_id: number;
+  store_id: number;
+  received_on: string;
+  total_cost: number;
+  lines: { line_no: number; product_id: number; qty: number; unit_cost: number }[];
+};
+
+/** שורה ל-core.transfers. */
+export type TransferCoreRow = {
+  comax_doc_id: number;
+  line_no: number;
+  transfer_date: string;
+  from_store_id: number;
+  to_store_id: number;
+  product_id: number;
+  qty: number;
+};
+
 /** שורה ל-core.product_suppliers. */
 export type ProductSupplierCoreRow = { product_id: number; supplier_id: number; is_primary: boolean };
 

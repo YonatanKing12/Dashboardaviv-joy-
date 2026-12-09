@@ -6,6 +6,7 @@ import { MemoryDb } from "./db/memory";
 import { MemoryFtp } from "./ftp/client";
 import { runIngest, type IngestOptions } from "./run";
 import {
+  dailyBuyRow,
   DEPARTMENTS,
   file,
   headerRow,
@@ -14,6 +15,9 @@ import {
   PRT_GROUPS,
   PRT_SPK,
   prtSpkRow,
+  receiptLineRow,
+  returnHeaderRow,
+  returnLineRow,
   salesRow,
   SNIF,
   SOCHEN,
@@ -21,6 +25,8 @@ import {
   STORE,
   supplierRow,
   SUPPLIERS,
+  transferHeaderRow,
+  transferLineRow,
 } from "./test-fixtures";
 
 const TODAY = "2026-11-08";
@@ -57,7 +63,7 @@ function fullDay(): Record<string, string> {
     [`DailySales_${D}.txt`]: SALES,
     [`KupaDoc_Header_${D}.txt`]: HEADERS,
     [`KupaDoc_Lines_${D}.txt`]: LINES,
-    [`Doc270_Lines_${D}.txt`]: file([2701801, 3, 1001, "2.0", "65.0000", ".0000", "130.0000", 2, ".0000", "", 152714]),
+    [`Doc270_Header_${D}.txt`]: file(["לא", "ידוע"]),
     [`Htnu_${D}.txt`]: file(["לא", "ידוע", "1"]),
   };
 }
@@ -116,7 +122,7 @@ describe("ריצה תקינה", () => {
     // raw: השורות כפי שהגיעו, וקבצים בלי מפענח נוחתים בלי פענוח
     expect(db.file("daily_sales", TODAY)).toMatchObject({ outcome: { parseStatus: "parsed", rowsParsed: 4, rowsFailed: 0, lineCount: 5 } });
     expect(db.file("daily_sales", TODAY)?.lines[0]?.fields).toHaveLength(10);
-    expect(db.file("doc270_lines", TODAY)).toMatchObject({ outcome: { parseStatus: "landed", rowsParsed: null } });
+    expect(db.file("doc270_header", TODAY)).toMatchObject({ outcome: { parseStatus: "landed", rowsParsed: null } });
     expect(db.file("htnu", TODAY)?.lines).toHaveLength(1);
     expect(db.file("snif", TODAY)?.outcome?.parseStatus).toBe("landed");
 
@@ -132,25 +138,33 @@ describe("ריצה תקינה", () => {
     expect(ftp.closed).toBe(true);
   });
 
-  it("קבצים חסומים (לקוחות, משתמשים) לא יורדים לעולם; כותרות 270 ו-470 והחזרות לספק נוחתות ב-raw", async () => {
+  it("קבצים חסומים (לקוחות, משתמשים) לא יורדים לעולם; כותרות 270, שמבנן לא ידוע, נוחתות ב-raw בלבד", async () => {
     const { db, ftp, run } = setup({
       ...fullDay(),
       "Customers.txt": "1\tלקוח לדוגמה\r\n",
       "Users.txt": "1\tמשתמש לדוגמה\r\n",
       [`Header_270Doc_${D}.txt`]: "1\t2\r\n",
-      [`Header_470Doc_${D}.txt`]: "1\t2\r\n",
-      [`Header_HechzerSpk_${D}.txt`]: "1\t2\r\n",
-      [`Lines_HechzerSpk_${D}.txt`]: "1\t2\t3\r\n",
     });
     const summary = await run();
     expect(summary.status).toBe("success");
     expect(ftp.downloads).not.toContain("Customers.txt");
     expect(ftp.downloads).not.toContain("Users.txt");
     expect(db.files.some((f) => f.kind === "customers" || f.kind === "users")).toBe(false);
-    for (const kind of ["doc270_header", "doc470_header", "hechzer_spk_header", "hechzer_spk_lines"] as const) {
-      expect(db.file(kind, TODAY)).toMatchObject({ outcome: { parseStatus: "landed", rowsParsed: null }, lines: [{ lineNo: 1 }] });
-    }
+    expect(db.file("doc270_header", TODAY)).toMatchObject({ outcome: { parseStatus: "landed", rowsParsed: null }, lines: [{ lineNo: 1 }] });
+    expect(db.receipts.size).toBe(0);
     expect(summary.notes.join("\n")).not.toContain("רשום");
+  });
+
+  it("קובץ בשרת שאינו ברשימת הסוגים: לא נוגעים בו, ושמו נרשם בריצה", async () => {
+    const { db, ftp, run } = setup({ ...fullDay(), [`DocHeader270_${D}.txt`]: "1\t2\r\n", "Idx.txt": "1\r\n" });
+    const summary = await run();
+    expect(summary.status).toBe("success");
+    expect(ftp.downloads).not.toContain("Idx.txt");
+    expect(db.lastRun().outcome?.steps).toContainEqual({
+      step: "unrecognized",
+      count: 2,
+      files: [`DocHeader270_${D}.txt`, "Idx.txt"],
+    });
   });
 
   it("כשיש עלות ידועה למוצר היא נכתבת; למוצר בלי עלות היא נשארת ריקה", async () => {
@@ -749,5 +763,372 @@ describe("תמונת מלאי מקובץ היתרות", () => {
     await run();
     expect(db.file("daily_inventory", TODAY)).toMatchObject({ outcome: { parseStatus: "landed", rowsParsed: null } });
     expect(db.stockDaily.size).toBe(0);
+  });
+});
+
+describe("תעודות כניסה והחזרות לספק", () => {
+  // תעודה 2709001 (מזהה פנימי 152714): שתי שורות, נכנסה למחסן 3 מספק 151.
+  // תעודה 2709002 (152720): שורה אחת, נכנסה למחסן 12 מספק 204.
+  const RECEIPT_LINES = file(
+    receiptLineRow(2709001, 1, 1001, "12.0", "65.0000", "780.0000", 152714),
+    receiptLineRow(2709001, 2, 1002, "2.0", "40.5000", "81.0000", 152714),
+    receiptLineRow(2709002, 1, 1002, "5.0", "40.0000", "200.0000", 152720),
+  );
+  // DailyBuy: נטו מהחזרות. מחסן 12 קיבל 5 יחידות של 1002 והחזיר אחת של 1001; שורה בלי ספק אינה תעודה.
+  const DAILY_BUY = file(
+    dailyBuyRow(3, TODAY, 1001, "12.0", "780.0000", 151),
+    dailyBuyRow(3, TODAY, 1002, "2.0", "81.0000", 151),
+    dailyBuyRow(12, TODAY, 1002, "5.0", "200.0000", 204),
+    dailyBuyRow(12, TODAY, 1001, "-1.0", "-65.0000", 151),
+    dailyBuyRow(16, TODAY, 1001, "19.0", ".0000", 0),
+  );
+  const RETURN_HEADER = file(returnHeaderRow(2719001, TODAY, 151, 12, "65.0000"));
+  const RETURN_LINES = file(returnLineRow(2719001, 1, 1001, "-1.0", "65.0000", "-65.0000"));
+
+  function purchaseDay(overrides: Record<string, string | null> = {}): Record<string, string> {
+    const files: Record<string, string | null> = {
+      ...fullDay(),
+      "Suppliers.txt": SUPPLIERS,
+      [`Doc270_Lines_${D}.txt`]: RECEIPT_LINES,
+      [`DailyBuy_${D}.txt`]: DAILY_BUY,
+      [`HechzerSpk_Header_${D}.txt`]: RETURN_HEADER,
+      [`HechzerSpk_Lines_${D}.txt`]: RETURN_LINES,
+      ...overrides,
+    };
+    return Object.fromEntries(Object.entries(files).filter((e): e is [string, string] => e[1] !== null));
+  }
+  const supplierId = (db: MemoryDb, comaxSupplierId: number) => db.suppliers.find((s) => s.comaxSupplierId === comaxSupplierId)?.id;
+
+  it("כל תעודה נכתבת עם המחסן והספק שנגזרו מ-DailyBuy, וההחזרה נכתבת מהכותרת שלה", async () => {
+    const { db, run } = setup(purchaseDay());
+    const summary = await run();
+    expect(summary).toMatchObject({ status: "success", rowsFailed: 0 });
+
+    expect(db.receipt("270", 152714)).toMatchObject({
+      doc_number: "2709001",
+      kind: "receipt",
+      store_id: storeId(db, 3),
+      supplier_id: supplierId(db, 151),
+      received_on: TODAY,
+      total_cost: 861,
+      lines: [
+        { line_no: 1, product_id: productId(db, 1001), qty: 12, unit_cost: 65 },
+        { line_no: 2, product_id: productId(db, 1002), qty: 2, unit_cost: 40.5 },
+      ],
+    });
+    expect(db.receipt("270", 152720)).toMatchObject({ store_id: storeId(db, 12), supplier_id: supplierId(db, 204) });
+    expect(db.receipt("hechzer_spk", 2719001)).toMatchObject({
+      kind: "supplier_return",
+      store_id: storeId(db, 12),
+      supplier_id: supplierId(db, 151),
+      lines: [{ line_no: 1, product_id: productId(db, 1001), qty: 1, unit_cost: 65 }],
+    });
+    expect(db.receipts.size).toBe(3);
+
+    expect(db.file("doc270_lines", TODAY)?.outcome).toMatchObject({ parseStatus: "parsed", rowsParsed: 3, rowsFailed: 0 });
+    expect(db.file("daily_buy", TODAY)?.outcome).toMatchObject({ parseStatus: "parsed", rowsParsed: 5, rowsFailed: 0 });
+    expect(db.file("daily_buy", TODAY)?.issues).toEqual([]);
+    expect(db.file("hechzer_spk_header", TODAY)?.outcome).toMatchObject({ parseStatus: "parsed", rowsParsed: 1 });
+    expect(db.file("hechzer_spk_lines", TODAY)?.outcome).toMatchObject({ parseStatus: "parsed", rowsParsed: 1 });
+    expect(db.lastRun().outcome?.steps).toContainEqual({
+      step: "receipts",
+      date: TODAY,
+      receipts: 2,
+      receiptLines: 3,
+      returns: 1,
+      removedLines: 0,
+      keptLines: 0,
+    });
+  });
+
+  it("הרצה חוזרת על אותם קבצים: מדולגת, ושום תעודה לא מוכפלת", async () => {
+    const { db, run } = setup(purchaseDay());
+    await run();
+    const second = await run();
+    expect(second.status).toBe("success");
+    expect(second.filesUnchanged).toBeGreaterThanOrEqual(4);
+    expect(db.receipts.size).toBe(3);
+    expect(db.receipt("270", 152714)?.runId).toBe(db.runs[0]?.id);
+  });
+
+  it("תעודה שנשלחה שוב מחליפה את עצמה: שורה שנעלמה נמחקת, ושורה שיש עליה החלטה נשארת", async () => {
+    const { db, ftp, run } = setup(purchaseDay());
+    await run();
+    db.decidedReceiptLines.add("270|152720|1");
+    // התעודה הראשונה נשלחת בלי השורה השנייה; בשנייה השורה מקבלת מספר אחר.
+    ftp.put(
+      `Doc270_Lines_${D}.txt`,
+      file(
+        receiptLineRow(2709001, 1, 1001, "10.0", "65.0000", "650.0000", 152714),
+        receiptLineRow(2709002, 2, 1002, "5.0", "40.0000", "200.0000", 152720),
+      ),
+    );
+    ftp.put(
+      `DailyBuy_${D}.txt`,
+      file(
+        dailyBuyRow(3, TODAY, 1001, "10.0", "650.0000", 151),
+        dailyBuyRow(12, TODAY, 1002, "5.0", "200.0000", 204),
+        dailyBuyRow(12, TODAY, 1001, "-1.0", "-65.0000", 151),
+      ),
+    );
+    const second = await run();
+    expect(second.status).toBe("success");
+    expect(db.receipts.size).toBe(3);
+    expect(db.receipt("270", 152714)?.lines).toEqual([{ line_no: 1, product_id: productId(db, 1001), qty: 10, unit_cost: 65 }]);
+    expect(db.receipt("270", 152714)?.total_cost).toBe(650);
+    expect(db.receipt("270", 152720)?.lines.map((l) => l.line_no).sort()).toEqual([1, 2]);
+    expect(db.lastRun().outcome?.steps).toContainEqual(expect.objectContaining({ step: "receipts", removedLines: 1, keptLines: 1 }));
+  });
+
+  it("בלי DailyBuy אין מחסן וספק: התעודות לא נכתבות והריצה חלקית; כשהקובץ מגיע הן נטענות", async () => {
+    const { db, ftp, run } = setup(purchaseDay({ [`DailyBuy_${D}.txt`]: null }));
+    const first = await run();
+    expect(first.status).toBe("partial");
+    expect(first.notes.join("\n")).toContain("DailyBuy");
+    expect(db.file("doc270_lines", TODAY)?.outcome).toMatchObject({ parseStatus: "failed", rowsParsed: 0 });
+    expect([...db.receipts.keys()]).toEqual(["hechzer_spk|2719001"]); // ההחזרה אינה תלויה ב-DailyBuy
+
+    ftp.put(`DailyBuy_${D}.txt`, DAILY_BUY);
+    const second = await run();
+    expect(second.status).toBe("success");
+    expect(db.receipts.size).toBe(3);
+    expect(db.file("doc270_lines", TODAY)?.outcome?.parseStatus).toBe("parsed");
+  });
+
+  it("תעודה שאי אפשר לקבוע לה מחסן וספק נרשמת כשגיאה ואינה נכתבת; שאר התעודות נכתבות, והריצה חלקית", async () => {
+    const { db, run } = setup(
+      purchaseDay({
+        [`Doc270_Lines_${D}.txt`]: RECEIPT_LINES + file(receiptLineRow(2709003, 1, 1003, "1.0", "9.0000", "9.0000", 152730)),
+      }),
+    );
+    const summary = await run();
+    expect(summary.status).toBe("partial");
+    expect(summary.rowsFailed).toBe(1);
+    expect(db.receipt("270", 152730)).toBeUndefined();
+    expect(db.receipts.size).toBe(3);
+    const landed = db.file("doc270_lines", TODAY);
+    expect(landed?.outcome).toMatchObject({ parseStatus: "parsed", rowsParsed: 3, rowsFailed: 1 });
+    expect(landed?.issues).toEqual([{ lineNo: 4, severity: "rejected", reason: expect.stringContaining("2709003") }]);
+  });
+
+  it("ספק שאינו רשום: התעודה נדחית עם הסיבה, ולא נכתבת לספק אחר", async () => {
+    const { db, run } = setup(purchaseDay({ "Suppliers.txt": file(supplierRow(151, 10031, "ספק לדוגמה א")) }));
+    const summary = await run();
+    expect(summary.status).toBe("partial");
+    expect(db.receipt("270", 152714)).toBeDefined();
+    expect(db.receipt("270", 152720)).toBeUndefined();
+    expect(db.file("doc270_lines", TODAY)?.issues[0]?.reason).toContain("204");
+  });
+
+  it("פריט שאינו ב-Prt מקבל מוצר זמני, והשורה שלו נכתבת", async () => {
+    const { db, run } = setup(
+      purchaseDay({
+        [`Doc270_Lines_${D}.txt`]: file(receiptLineRow(2709001, 1, 5555, "1.0", "9.0000", "9.0000", 152714)),
+        [`DailyBuy_${D}.txt`]: file(dailyBuyRow(3, TODAY, 5555, "1.0", "9.0000", 151)),
+        [`HechzerSpk_Header_${D}.txt`]: null,
+        [`HechzerSpk_Lines_${D}.txt`]: null,
+      }),
+    );
+    const summary = await run();
+    expect(summary.status).toBe("success");
+    expect(db.receipt("270", 152714)?.lines[0]?.product_id).toBe(productId(db, 5555));
+  });
+
+  it("שורה בכמות חיובית בקובץ ההחזרות (ביטול החזרה) אינה נכתבת ונרשמת כאזהרה; הריצה אינה חלקית בגללה", async () => {
+    const { db, run } = setup(
+      purchaseDay({
+        [`HechzerSpk_Header_${D}.txt`]: RETURN_HEADER + file(returnHeaderRow(2719002, TODAY, 151, 12)),
+        [`HechzerSpk_Lines_${D}.txt`]: RETURN_LINES + file(returnLineRow(2719002, 1, 1002, "1.0", ".0000", ".0000")),
+        [`DailyBuy_${D}.txt`]: file(
+          dailyBuyRow(3, TODAY, 1001, "12.0", "780.0000", 151),
+          dailyBuyRow(3, TODAY, 1002, "2.0", "81.0000", 151),
+          dailyBuyRow(12, TODAY, 1002, "6.0", "200.0000", 204),
+          dailyBuyRow(12, TODAY, 1001, "-1.0", "-65.0000", 151),
+        ),
+      }),
+    );
+    const summary = await run();
+    expect(summary.status).toBe("success");
+    expect(db.receipt("hechzer_spk", 2719002)).toBeUndefined();
+    expect(db.receipt("hechzer_spk", 2719001)).toBeDefined();
+    expect(db.receipts.size).toBe(3);
+    expect(db.file("hechzer_spk_lines", TODAY)?.outcome).toMatchObject({ parseStatus: "parsed", rowsFailed: 0 });
+    expect(db.file("hechzer_spk_lines", TODAY)?.issues).toEqual([{ lineNo: 2, severity: "warning", reason: expect.stringContaining("מבטלת") }]);
+  });
+
+  it("כותרות החזרה בלי קובץ השורות: ההחזרות לא נטענות, תעודות הכניסה כן", async () => {
+    const { db, run } = setup(purchaseDay({ [`HechzerSpk_Lines_${D}.txt`]: null }));
+    const summary = await run();
+    expect(summary.status).toBe("partial");
+    expect(db.file("hechzer_spk_header", TODAY)?.outcome?.parseStatus).toBe("failed");
+    // בלי ההחזרה, השורה השלילית ב-DailyBuy אינה מועמדת, ושתי תעודות הכניסה עדיין מזוהות.
+    expect([...db.receipts.keys()].sort()).toEqual(["270|152714", "270|152720"]);
+  });
+
+  it("קובץ שורות ריק (קומקס עוד לא מילא אותו) אינו נוחת ואינו מוחק תעודות קיימות", async () => {
+    const { db, ftp, run } = setup(purchaseDay());
+    await run();
+    ftp.put(`Doc270_Lines_${D}.txt`, "");
+    const second = await run();
+    expect(second.status).toBe("success");
+    expect(db.receipts.size).toBe(3);
+  });
+
+  it("קובץ שורות שמבנהו אינו כמתועד: אף תעודה לא נכתבת, והקובץ מסומן כנכשל", async () => {
+    const { db, run } = setup(purchaseDay({ [`Doc270_Lines_${D}.txt`]: file(["2709001", "1", "1001", "1.0"]) }));
+    const summary = await run();
+    expect(summary.status).toBe("partial");
+    expect(db.file("doc270_lines", TODAY)?.outcome).toMatchObject({ parseStatus: "failed", rowsFailed: 1 });
+    expect(db.receipt("270", 152714)).toBeUndefined();
+  });
+
+  it("כישלון בכתיבת התעודות: הריצה נכשלת בשלב core, וכל ארבעת הקבצים מסומנים כנכשלים", async () => {
+    const { db, run } = setup(purchaseDay());
+    db.failOn.add("upsertReceipts");
+    const summary = await run();
+    expect(summary).toMatchObject({ status: "failed", failedStep: "core" });
+    for (const kind of ["doc270_lines", "daily_buy", "hechzer_spk_header", "hechzer_spk_lines"] as const) {
+      expect(db.file(kind, TODAY)?.outcome?.parseStatus).toBe("failed");
+    }
+    db.failOn.clear();
+    expect((await run()).status).toBe("success");
+    expect(db.receipts.size).toBe(3);
+  });
+
+  it("קובצי תעודות ישנים שנחתו בלי פענוח ועדיין בשרת מפוענחים בריצה הבאה", async () => {
+    const OLD = "2026-11-02";
+    const OLD_D = "02.11.26";
+    const { db, run } = setup({
+      ...masters(),
+      "Suppliers.txt": SUPPLIERS,
+      [`Doc270_Lines_${OLD_D}.txt`]: file(receiptLineRow(2708001, 1, 1001, "1.0", "9.0000", "9.0000", 152001)),
+      [`DailyBuy_${OLD_D}.txt`]: file(dailyBuyRow(3, OLD, 1001, "1.0", "9.0000", 151)),
+    });
+    // מדמה את מה שהיה לפני שנוסף המפענח: שני הקבצים נחתו ב-raw בלבד.
+    const earlier = await db.startRun({ trigger: "cron", from: OLD, to: OLD, staleAfterMinutes: 20 });
+    for (const [kind, name] of [["doc270_lines", `Doc270_Lines_${OLD_D}.txt`], ["daily_buy", `DailyBuy_${OLD_D}.txt`]] as const) {
+      const begun = await db.beginFile({ runId: earlier ?? 0, kind, fileName: name, businessDate: OLD, sha256: "0".repeat(64), sizeBytes: 1 });
+      await db.finishFile(begun.fileId, { lineCount: 1, parseStatus: "landed", rowsParsed: null, rowsFailed: null, errorMessage: null });
+    }
+    await db.finishRun(earlier ?? 0, {
+      status: "success", filesExpected: 2, filesPulled: 2, rowsRaw: 2, rowsCore: 0, rowsFailed: 0, failedStep: null, errorMessage: null, steps: [],
+    });
+
+    const summary = await run({ lookbackDays: 3 });
+    expect(db.receipt("270", 152001)).toMatchObject({ received_on: OLD, store_id: storeId(db, 3) });
+    expect(db.file("doc270_lines", OLD)?.outcome?.parseStatus).toBe("parsed");
+    expect(summary.notes.join("\n")).not.toContain("Doc270");
+  });
+});
+
+describe("תעודות העברה (470)", () => {
+  const TRANSFER_HEADER = file(
+    transferHeaderRow(4719001, TODAY, 12, 3, 152800),
+    transferHeaderRow(4719002, TODAY, 3, 16, 152801),
+    transferHeaderRow(4719003, TODAY, 3, 6, 152802),
+  );
+  const TRANSFER_LINES = file(
+    transferLineRow(4719001, 1, 1001, "3.0", 152800),
+    transferLineRow(4719001, 2, 1002, "1.0", 152800),
+    transferLineRow(4719002, 1, 1001, "2.0", 152801),
+    transferLineRow(4719003, 1, 1001, "-4.0", 152802),
+    transferLineRow(4719003, 2, 1002, "4.0", 152802),
+  );
+
+  function transferDay(overrides: Record<string, string | null> = {}) {
+    const files: Record<string, string | null> = {
+      ...fullDay(),
+      "Store.txt": STORE + file([6, 90, "מחסן איזון לדוגמה"]),
+      [`Doc470_Header_${D}.txt`]: TRANSFER_HEADER,
+      [`Doc470_Lines_${D}.txt`]: TRANSFER_LINES,
+      ...overrides,
+    };
+    const ctx = setup(Object.fromEntries(Object.entries(files).filter((e): e is [string, string] => e[1] !== null)));
+    // מחסן איזון הספירות מסומן במסד (בהגירה), לא בקובץ.
+    const id = ctx.db.addStore(90, 6, "מחסן איזון לדוגמה");
+    const store = ctx.db.stores.find((s) => s.id === id);
+    if (store) store.isStockAdjustment = true;
+    return ctx;
+  }
+
+  it("כל שורת תעודה נכתבת עם מחסן מקור ויעד; תיקון ספירת מלאי אינו נכתב", async () => {
+    const { db, run } = transferDay();
+    const summary = await run();
+    expect(summary).toMatchObject({ status: "success", rowsFailed: 0 });
+    expect(db.transfersOn(TODAY).map((t) => [t.comax_doc_id, t.line_no, t.from_store_id, t.to_store_id, t.product_id, t.qty])).toEqual([
+      [152800, 1, storeId(db, 12), storeId(db, 3), productId(db, 1001), 3],
+      [152800, 2, storeId(db, 12), storeId(db, 3), productId(db, 1002), 1],
+      [152801, 1, storeId(db, 3), storeId(db, 16), productId(db, 1001), 2],
+    ]);
+    expect(db.file("doc470_header", TODAY)?.outcome).toMatchObject({ parseStatus: "parsed", rowsParsed: 3, rowsFailed: 0 });
+    expect(db.file("doc470_lines", TODAY)?.outcome).toMatchObject({ parseStatus: "parsed", rowsParsed: 3, rowsFailed: 0 });
+    expect(db.lastRun().outcome?.steps).toContainEqual({ step: "transfers", date: TODAY, rows: 3, stockCountDocs: 1, stockCountLines: 2 });
+  });
+
+  it("הרצה חוזרת מדלגת; קובץ שהשתנה מחליף את היום, ושורה שנעלמה נמחקת", async () => {
+    const { db, ftp, run } = transferDay();
+    await run();
+    const again = await run();
+    expect(again.filesUnchanged).toBeGreaterThanOrEqual(2);
+    expect(db.transfersOn(TODAY)).toHaveLength(3);
+
+    ftp.put(`Doc470_Lines_${D}.txt`, file(transferLineRow(4719001, 1, 1001, "5.0", 152800), transferLineRow(4719002, 1, 1001, "2.0", 152801)));
+    ftp.put(`Doc470_Header_${D}.txt`, file(transferHeaderRow(4719001, TODAY, 12, 3, 152800), transferHeaderRow(4719002, TODAY, 3, 16, 152801)));
+    await run();
+    expect(db.transfersOn(TODAY).map((t) => [t.comax_doc_id, t.line_no, t.qty])).toEqual([
+      [152800, 1, 5],
+      [152801, 1, 2],
+    ]);
+  });
+
+  it("יום שכל התעודות בו הן תיקוני ספירה: שום דבר לא נכתב, וזו אינה תקלה", async () => {
+    const { db, run } = transferDay({
+      [`Doc470_Header_${D}.txt`]: file(transferHeaderRow(4719003, TODAY, 3, 6, 152802)),
+      [`Doc470_Lines_${D}.txt`]: file(transferLineRow(4719003, 1, 1001, "-4.0", 152802)),
+    });
+    const summary = await run();
+    expect(summary.status).toBe("success");
+    expect(db.transfers.size).toBe(0);
+    expect(db.file("doc470_lines", TODAY)?.outcome).toMatchObject({ parseStatus: "parsed", rowsParsed: 0 });
+  });
+
+  it("מחסן לא מוכר בכותרת: התעודה נדחית עם שורותיה, השאר נכתב, והריצה חלקית", async () => {
+    const { db, run } = transferDay({
+      [`Doc470_Header_${D}.txt`]: TRANSFER_HEADER + file(transferHeaderRow(4719004, TODAY, 3, 44, 152803)),
+      [`Doc470_Lines_${D}.txt`]: TRANSFER_LINES + file(transferLineRow(4719004, 1, 1001, "1.0", 152803)),
+    });
+    const summary = await run();
+    expect(summary.status).toBe("partial");
+    expect(db.transfersOn(TODAY)).toHaveLength(3);
+    expect(db.file("doc470_header", TODAY)?.outcome?.rowsFailed).toBe(1);
+    expect(db.file("doc470_lines", TODAY)?.issues[0]?.reason).toContain("מחסן לא מוכר");
+  });
+
+  it("כותרות בלי קובץ השורות: ההעברות לא נטענות והריצה חלקית", async () => {
+    const { db, run } = transferDay({ [`Doc470_Lines_${D}.txt`]: null });
+    const summary = await run();
+    expect(summary.status).toBe("partial");
+    expect(db.transfers.size).toBe(0);
+    expect(db.file("doc470_header", TODAY)?.outcome?.parseStatus).toBe("failed");
+  });
+
+  it("קובץ שכל שורותיו פגומות לא מחליף יום קיים", async () => {
+    const { db, ftp, run } = transferDay();
+    await run();
+    ftp.put(`Doc470_Lines_${D}.txt`, file(transferLineRow(4719001, 1, 1001, "הרבה", 152800)));
+    const summary = await run();
+    expect(summary.status).toBe("partial");
+    expect(db.transfersOn(TODAY)).toHaveLength(3);
+    expect(db.file("doc470_lines", TODAY)?.outcome?.parseStatus).toBe("failed");
+  });
+
+  it("כישלון בכתיבת ההעברות: הריצה נכשלת בשלב core, וההעברות הקודמות נשארות", async () => {
+    const { db, ftp, run } = transferDay();
+    await run();
+    ftp.put(`Doc470_Lines_${D}.txt`, file(transferLineRow(4719001, 1, 1001, "9.0", 152800)));
+    db.failOn.add("replaceTransfersDay");
+    const summary = await run();
+    expect(summary).toMatchObject({ status: "failed", failedStep: "core" });
+    expect(db.transfersOn(TODAY)).toHaveLength(3);
   });
 });

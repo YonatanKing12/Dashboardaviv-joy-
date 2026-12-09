@@ -18,6 +18,10 @@
  * מלאי: קובץ היתרות (Prt_ItrotStore) נבדק בכל ריצה, וכשתוכנו השתנה הוא נכתב כתמונת
  * מלאי של היום שבו קומקס כתב אותו (processStockSnapshot). ימים קודמים לא נמחקים.
  *
+ * תעודות: תעודות הכניסה (Doc270_Lines, עם DailyBuy שממנו נגזרים המחסן והספק) וההחזרות
+ * לספק נכתבות תעודה אחר תעודה (processPurchases); תעודות ההעברה (470) בהחלפת יום שלם
+ * (processTransfers). תעודה שאי אפשר לקבוע לה מחסן או ספק אינה נכתבת ונרשמת כשגיאה.
+ *
  * הרצה חוזרת: קובץ שכבר נחת ופוענח בלי שגיאות, ותוכנו לא השתנה (sha256), מדולג.
  * קובץ שהשתנה מחליף את היום שלו ב-raw וב-core. לכן אותה ריצה פעמיים נותנת אותה
  * תוצאה, והשלמת טווח שנקטעה ממשיכה מהמקום שבו נעצרה.
@@ -29,9 +33,16 @@ import type { FileKind } from "./file-kinds";
 import { fileKindDef } from "./file-kinds";
 import { FtpFileMissingError, type FtpClient } from "./ftp/client";
 import { parseAgents, parseDepartments, parseProductGroups, parseProducts, parseStores } from "./parsers/masters";
+import {
+  parseDailyBuy,
+  parseReceiptLines,
+  parseSupplierReturnHeaders,
+  parseSupplierReturnLines,
+} from "./parsers/receipts";
 import { parseDailySales, parseKupaHeaders, parseKupaLines } from "./parsers/sales";
 import { parseStockBalances } from "./parsers/stock";
 import { parseProductSuppliers, parseSuppliers } from "./parsers/suppliers";
+import { parseTransferHeaders, parseTransferLines } from "./parsers/transfers";
 import { earliestRelevantDate, landedKey, planWork, type DateRange, type PlannedFile } from "./plan";
 import {
   planEmployeeUpserts,
@@ -40,21 +51,36 @@ import {
   planSupplierUpserts,
   resolveDailySales,
   resolveProductSuppliers,
+  resolveReceipts,
   resolveSaleLines,
   resolveStockSnapshot,
+  resolveSupplierReturns,
+  resolveTransfers,
+  returnMovements,
   snapshotDate,
   unitCostsOn,
   unknownItemIds,
 } from "./resolve";
 import { canReplaceDay } from "./row-policy";
 import { decodeFileBytes, isBlankText, splitLines } from "./text";
-import type { ParseIssue, RawLine, UnitCost } from "./types";
+import type {
+  DailyBuyRow,
+  ParseIssue,
+  ParseResult,
+  RawLine,
+  ReceiptLineRow,
+  SupplierReturnHeaderRow,
+  SupplierReturnLineRow,
+  UnitCost,
+} from "./types";
 
 export const DEFAULT_LOOKBACK_DAYS = 3;
 /** אחרי כמה זמן מפסיקים להתחיל עבודה חדשה, כדי לסיים מסודר לפני מגבלת הזמן של הנתיב. */
 export const DEFAULT_BUDGET_MS = 230_000;
 /** ריצה ש"רצה" יותר מזה נחשבת ריצה שנקטעה. */
 export const STALE_RUN_MINUTES = 20;
+/** כמה שמות של קבצים לא מוכרים נרשמים בריצה. */
+export const MAX_UNRECOGNIZED_NAMES = 80;
 /** כמה בעיות נרשמות ב-raw.parse_errors לכל קובץ. מעבר לזה נרשמת שורת סיכום אחת. */
 export const MAX_ISSUES_PER_FILE = 500;
 
@@ -385,16 +411,36 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
 
   // ── קובצי תנועות ──
 
-  type Lookups = { storeIds: Map<number, number>; productIds: Map<number, number>; employeeIds: Map<number, number> };
+  type Lookups = {
+    storeIds: Map<number, number>;
+    productIds: Map<number, number>;
+    employeeIds: Map<number, number>;
+    /** מהמזהה הפנימי של הספק בקומקס למזהה במסד. */
+    supplierIds: Map<number, number>;
+    /** המספרים הפנימיים של מחסני איזון הספירות: תעודת 470 מולם היא תיקון ספירה. */
+    adjustmentStoreIds: Set<number>;
+  };
 
   async function loadLookups(): Promise<Lookups> {
     return inStep("core", async () => {
-      const [stores, employees, productIds] = await Promise.all([db.loadStores(), db.loadEmployees(), db.loadProductIds()]);
+      const [stores, employees, suppliers, productIds] = await Promise.all([
+        db.loadStores(),
+        db.loadEmployees(),
+        db.loadSuppliers(),
+        db.loadProductIds(),
+      ]);
       const storeIds = new Map<number, number>();
-      for (const s of stores) if (s.comaxStoreId !== null) storeIds.set(s.comaxStoreId, s.id);
+      const adjustmentStoreIds = new Set<number>();
+      for (const s of stores) {
+        if (s.comaxStoreId === null) continue;
+        storeIds.set(s.comaxStoreId, s.id);
+        if (s.isStockAdjustment) adjustmentStoreIds.add(s.comaxStoreId);
+      }
       const employeeIds = new Map<number, number>();
       for (const e of employees) if (e.comaxAgentId !== null) employeeIds.set(e.comaxAgentId, e.id);
-      return { storeIds, productIds, employeeIds };
+      const supplierIds = new Map<number, number>();
+      for (const sup of suppliers) if (sup.comaxSupplierId !== null) supplierIds.set(sup.comaxSupplierId, sup.id);
+      return { storeIds, productIds, employeeIds, supplierIds, adjustmentStoreIds };
     });
   }
 
@@ -647,6 +693,231 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
     );
   }
 
+  // ── תעודות ──
+
+  type Fetched = { file: PlannedFile; bytes: Uint8Array; sha: string };
+
+  /** מוריד קובץ אם הוא מתוכנן ויש בו תוכן. קובץ ריק (קומקס עוד לא מילא אותו) נחשב כאילו אינו. */
+  async function fetchFilled(ftp: FtpClient, file: PlannedFile | undefined): Promise<Fetched | null> {
+    if (!file) return null;
+    const bytes = await download(ftp, file);
+    if (bytes === null || isBlankText(decodeFileBytes(bytes).text)) return null;
+    return { file, bytes, sha: sha256Hex(bytes) };
+  }
+
+  const EMPTY_PARSE = { rows: [], issues: [], skipped: 0, lineCount: 0 };
+  function noRows<T>(): ParseResult<T> {
+    return EMPTY_PARSE as ParseResult<T>;
+  }
+
+  /**
+   * תעודות כניסה והחזרות לספק של יום אחד → core.receipts ו-core.receipt_lines.
+   *
+   * ארבעה קבצים: Doc270_Lines (שורות תעודות הכניסה), DailyBuy (ממנו נגזרים המחסן והספק
+   * של כל תעודה), ו-HechzerSpk_Header + HechzerSpk_Lines (החזרות לספק). הם מעובדים יחד,
+   * כי DailyBuy הוא נטו מהחזרות. תעודת כניסה בלי DailyBuy אינה נכתבת: בלי מחסן וספק
+   * אין לה מקום ב-core. הכתיבה היא upsert לפי תעודה ולא מחיקת יום, כי החלטות במסך
+   * התעודות מצביעות על השורות.
+   */
+  async function processPurchases(
+    ftp: FtpClient,
+    byKind: ReadonlyMap<FileKind, PlannedFile>,
+    date: string,
+    lookups: Lookups,
+    landedFiles: ReadonlyMap<string, LandedFile>,
+  ): Promise<void> {
+    const fetched = {
+      lines: await fetchFilled(ftp, byKind.get("doc270_lines")),
+      buy: await fetchFilled(ftp, byKind.get("daily_buy")),
+      returnHeader: await fetchFilled(ftp, byKind.get("hechzer_spk_header")),
+      returnLines: await fetchFilled(ftp, byKind.get("hechzer_spk_lines")),
+    };
+    const present = Object.values(fetched).filter((f): f is Fetched => f !== null);
+    if (present.length === 0) return;
+    if (present.every((f) => unchanged(landedFiles, f.file.kind, date, f.sha))) {
+      summary.filesUnchanged += present.length;
+      return;
+    }
+
+    const landOne = async (f: Fetched | null) => (f ? { name: f.file.name, landed: await land(f.file, date, f.bytes, f.sha) } : null);
+    const lines = await landOne(fetched.lines);
+    const buy = await landOne(fetched.buy);
+    const returnHeader = await landOne(fetched.returnHeader);
+    const returnLines = await landOne(fetched.returnLines);
+    const allLanded = [lines, buy, returnHeader, returnLines].flatMap((f) => (f ? [f.landed] : []));
+
+    const parsedLines = lines ? parseReceiptLines(lines.landed.text) : noRows<ReceiptLineRow>();
+    const parsedBuy = buy ? parseDailyBuy(buy.landed.text) : noRows<DailyBuyRow>();
+    const returnsPaired = returnHeader !== null && returnLines !== null;
+    const parsedReturnHeaders =
+      returnsPaired && returnHeader
+        ? parseSupplierReturnHeaders(returnHeader.landed.text)
+        : noRows<SupplierReturnHeaderRow>();
+    const parsedReturnLines =
+      returnsPaired && returnLines
+        ? parseSupplierReturnLines(returnLines.landed.text)
+        : noRows<SupplierReturnLineRow>();
+
+    const result = await writeCore(allLanded, async () => {
+      const stubIssues = await ensureProducts(lookups, [...parsedLines.rows, ...parsedReturnLines.rows]);
+      const ctx = { fileDate: date, ...lookups };
+      const returns = resolveSupplierReturns(parsedReturnHeaders.rows, parsedReturnLines.rows, ctx);
+      const receipts = buy
+        ? resolveReceipts(
+            parsedLines.rows,
+            parsedBuy.rows,
+            returnMovements(parsedReturnHeaders.rows, parsedReturnLines.rows),
+            ctx,
+          )
+        : { docs: [], lineIssues: [], buyIssues: [] };
+      const docs = [...receipts.docs, ...returns.docs];
+      const written = docs.length > 0 ? await db.upsertReceipts(docs, runId) : null;
+      return { stubIssues, returns, receipts, written };
+    });
+
+    const { receipts, returns, written } = result;
+    const lineCount = (docs: readonly { lines: readonly unknown[] }[]) => docs.reduce((n, d) => n + d.lines.length, 0);
+    if (written) {
+      summary.rowsCore += written.lines;
+      coreTouched = true;
+    }
+    steps.push({
+      step: "receipts",
+      date,
+      receipts: receipts.docs.length,
+      receiptLines: lineCount(receipts.docs),
+      returns: returns.docs.length,
+      removedLines: written?.removedLines ?? 0,
+      keptLines: written?.keptLines ?? 0,
+    });
+
+    const close = async (
+      target: { name: string; landed: Landed } | null,
+      rowsParsed: number,
+      issues: readonly ParseIssue[],
+      failure: string | null,
+    ) => {
+      if (!target) return;
+      const rejected = countRejected(issues);
+      if (rejected > 0 || failure !== null) degraded = true;
+      if (failure !== null) summary.notes.push(`${target.name}: ${failure}`);
+      await closeFile(
+        target.landed,
+        {
+          parseStatus: failure === null ? "parsed" : "failed",
+          rowsParsed: failure === null ? rowsParsed : 0,
+          rowsFailed: rejected,
+          errorMessage: failure,
+        },
+        issues,
+      );
+    };
+
+    const linesFailure = !buy
+      ? `קובץ DailyBuy של ${date} חסר, ובלעדיו המחסן והספק של תעודות הכניסה אינם ידועים. התעודות לא נטענו`
+      : parsedLines.rows.length === 0
+        ? "אף שורה לא פוענחה. ייתכן שמבנה הקובץ שונה מהמתועד"
+        : receipts.docs.length === 0
+          ? "אף תעודת כניסה לא נכתבה; הסיבות רשומות בשגיאות הפענוח"
+          : null;
+    await close(
+      lines,
+      lineCount(receipts.docs),
+      [...parsedLines.issues, ...result.stubIssues, ...receipts.lineIssues],
+      linesFailure,
+    );
+    await close(
+      buy,
+      parsedBuy.rows.length,
+      [...parsedBuy.issues, ...receipts.buyIssues],
+      parsedBuy.rows.length === 0 ? "אף שורה לא פוענחה. ייתכן שמבנה הקובץ שונה מהמתועד" : null,
+    );
+    const twinMissing = returnsPaired ? null : `הקובץ התאום שלו חסר, ולכן ההחזרות לספק של ${date} לא נטענו`;
+    await close(returnHeader, returns.docs.length, [...parsedReturnHeaders.issues, ...returns.headerIssues], twinMissing);
+    await close(returnLines, lineCount(returns.docs), [...parsedReturnLines.issues, ...returns.lineIssues], twinMissing);
+  }
+
+  /**
+   * תעודות ההעברה של יום אחד (Doc470_Header + Doc470_Lines) → core.transfers, בהחלפת
+   * יום שלם. תיקוני ספירת מלאי (תעודות מול מחסן איזון הספירות) נספרים ואינם נכתבים.
+   */
+  async function processTransfers(
+    ftp: FtpClient,
+    headerFile: PlannedFile | undefined,
+    linesFile: PlannedFile | undefined,
+    date: string,
+    lookups: Lookups,
+    landedFiles: ReadonlyMap<string, LandedFile>,
+  ): Promise<void> {
+    const header = await fetchFilled(ftp, headerFile);
+    const lines = await fetchFilled(ftp, linesFile);
+    if (!header && !lines) return;
+    if (!header || !lines) {
+      const present = header ?? lines;
+      if (!present) return;
+      degraded = true;
+      summary.notes.push(`${present.file.name}: הקובץ התאום שלו חסר, ולכן ההעברות של ${date} לא נטענו`);
+      const landed = await land(present.file, date, present.bytes, present.sha);
+      await closeFile(landed, { parseStatus: "failed", rowsParsed: null, rowsFailed: null, errorMessage: "הקובץ התאום חסר" }, []);
+      return;
+    }
+    if (unchanged(landedFiles, header.file.kind, date, header.sha) && unchanged(landedFiles, lines.file.kind, date, lines.sha)) {
+      summary.filesUnchanged += 2;
+      return;
+    }
+
+    const landedHeader = await land(header.file, date, header.bytes, header.sha);
+    const landedLines = await land(lines.file, date, lines.bytes, lines.sha);
+    const parsedHeaders = parseTransferHeaders(landedHeader.text);
+    const parsedLines = parseTransferLines(landedLines.text);
+
+    const result = await writeCore([landedHeader, landedLines], async () => {
+      const stubIssues = await ensureProducts(lookups, parsedLines.rows);
+      const resolved = resolveTransfers(parsedHeaders.rows, parsedLines.rows, { fileDate: date, ...lookups });
+      const replaced = canReplaceDay(resolved.rows.length) ? await db.replaceTransfersDay(date, resolved.rows, runId) : null;
+      return { stubIssues, resolved, written: replaced ? replaced.written : null };
+    });
+
+    const { resolved } = result;
+    const headerIssues = [...parsedHeaders.issues, ...resolved.headerIssues];
+    const lineIssues = [...parsedLines.issues, ...result.stubIssues, ...resolved.lineIssues];
+    const rejectedHeaders = countRejected(headerIssues);
+    const rejectedLines = countRejected(lineIssues);
+    if (rejectedHeaders + rejectedLines > 0) degraded = true;
+    steps.push({
+      step: "transfers",
+      date,
+      rows: result.written ?? 0,
+      stockCountDocs: resolved.adjustmentDocs,
+      stockCountLines: resolved.adjustmentLines,
+    });
+
+    // יום שכל התעודות בו הן תיקוני ספירה: אין מה לכתוב, וזו אינה תקלה.
+    const onlyAdjustments = result.written === null && resolved.adjustmentLines > 0 && rejectedHeaders + rejectedLines === 0;
+    if (result.written === null && !onlyAdjustments) {
+      degraded = true;
+      summary.notes.push(`${lines.file.name}: אין אף שורת העברה תקינה. ההעברות הקיימות ליום ${date} לא הוחלפו`);
+      const failed = { parseStatus: "failed" as const, errorMessage: "אין אף שורת העברה תקינה; היום לא הוחלף" };
+      await closeFile(landedHeader, { ...failed, rowsParsed: 0, rowsFailed: rejectedHeaders }, headerIssues);
+      await closeFile(landedLines, { ...failed, rowsParsed: 0, rowsFailed: rejectedLines }, lineIssues);
+      return;
+    }
+    if (result.written !== null) {
+      summary.rowsCore += result.written;
+      coreTouched = true;
+    }
+    await closeFile(
+      landedHeader,
+      { parseStatus: "parsed", rowsParsed: parsedHeaders.rows.length, rowsFailed: rejectedHeaders, errorMessage: null },
+      headerIssues,
+    );
+    await closeFile(
+      landedLines,
+      { parseStatus: "parsed", rowsParsed: result.written ?? 0, rowsFailed: rejectedLines, errorMessage: null },
+      lineIssues,
+    );
+  }
+
   /** קובץ שאין לו מפענח: נוחת ב-raw כפי שהוא. */
   async function processLandOnly(
     ftp: FtpClient,
@@ -702,6 +973,14 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
         `קבצים שהסוג שלהם עוד לא רשום ב-raw.file_kinds ולכן לא נחתו (${plan.unregistered.length}): ${shown}${plan.unregistered.length > 12 ? "…" : ""}`,
       );
     }
+    if (plan.ignoredNames.length > 0) {
+      // תיעוד של מה שקומקס שולח ואינו ברשימת הסוגים (למשל קובץ כותרות בשם שלא ציפינו לו).
+      steps.push({
+        step: "unrecognized",
+        count: plan.ignoredNames.length,
+        files: plan.ignoredNames.slice(0, MAX_UNRECOGNIZED_NAMES),
+      });
+    }
     if (plan.masters.length === 0 && plan.days.length === 0) {
       degraded = true;
       summary.notes.push("לא נמצא ב-FTP אף קובץ מוכר");
@@ -719,7 +998,8 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
 
     for (const [i, day] of plan.days.entries()) {
       if (outOfTime()) {
-        summary.remainingDates = plan.days.slice(i).map((d) => d.date);
+        // יום שנקטע באמצע (נרשם בתוך הלולאה) נשאר ברשימה, לפני הימים שעוד לא התחילו.
+        summary.remainingDates = [...new Set([...summary.remainingDates, ...plan.days.slice(i).map((d) => d.date)])];
         break;
       }
       await timed(
@@ -739,6 +1019,25 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
           );
           const stock = byKind.get("prt_itrot_store");
           if (stock) await processStockSnapshot(connection, stock, day.date, lookups, plan.landed);
+          const late = () => {
+            if (!outOfTime()) return false;
+            if (!summary.remainingDates.includes(day.date)) summary.remainingDates.push(day.date);
+            return true;
+          };
+          const has = (...kinds: FileKind[]) => kinds.some((kind) => byKind.has(kind));
+          if (has("doc270_lines", "daily_buy", "hechzer_spk_header", "hechzer_spk_lines") && !late()) {
+            await processPurchases(connection, byKind, day.date, lookups, plan.landed);
+          }
+          if (has("doc470_header", "doc470_lines") && !late()) {
+            await processTransfers(
+              connection,
+              byKind.get("doc470_header"),
+              byKind.get("doc470_lines"),
+              day.date,
+              lookups,
+              plan.landed,
+            );
+          }
           for (const file of day.files) {
             if (fileKindDef(file.kind).handling !== "land") continue;
             if (outOfTime()) {

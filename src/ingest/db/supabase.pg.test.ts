@@ -21,7 +21,22 @@ import { describe, expect, it } from "vitest";
 import { addDays, israelDate, toComaxFileDate } from "../dates";
 import { MemoryFtp } from "../ftp/client";
 import { runIngest } from "../run";
-import { file, headerRow, lineRow, prtRow, prtSpkRow, salesRow, stockRow, supplierRow } from "../test-fixtures";
+import {
+  dailyBuyRow,
+  file,
+  headerRow,
+  lineRow,
+  prtRow,
+  prtSpkRow,
+  receiptLineRow,
+  returnHeaderRow,
+  returnLineRow,
+  salesRow,
+  stockRow,
+  supplierRow,
+  transferHeaderRow,
+  transferLineRow,
+} from "../test-fixtures";
 import { createSupabaseIngestDb, rawLineBatches } from "./supabase";
 
 const PORT = process.env.INGEST_TEST_PGPORT;
@@ -117,9 +132,6 @@ function dayFiles(sales: string, lines: string): Record<string, string> {
     [`KupaDoc_Header_${D}.txt`]: HEADERS,
     [`KupaDoc_Lines_${D}.txt`]: lines,
     [`Header_270Doc_${D}.txt`]: file([1, 2, "כותרת"]),
-    [`Header_470Doc_${D}.txt`]: file([1, 2]),
-    [`Header_HechzerSpk_${D}.txt`]: file([1, 2]),
-    [`Lines_HechzerSpk_${D}.txt`]: file([1, 2, 3]),
   };
 }
 
@@ -153,7 +165,7 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
       ),
     );
     expect(first.error).toBeNull();
-    expect(first).toMatchObject({ status: "success", failedStep: null, filesExpected: 12, rowsFailed: 1 });
+    expect(first).toMatchObject({ status: "success", failedStep: null, filesExpected: 9, rowsFailed: 1 });
     const runId = first.runId;
     expect(runId).toEqual(expect.any(Number));
 
@@ -169,8 +181,8 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
     );
     expect(
       psql(`select string_agg(f.kind || ':' || f.parse_status, ',' order by f.kind) from raw.files f
-            where f.business_date = date '${TODAY}' and f.kind in ('daily_sales','kupa_doc_lines','doc270_header','doc470_header','hechzer_spk_header','hechzer_spk_lines')`),
-    ).toBe("daily_sales:parsed,doc270_header:landed,doc470_header:landed,hechzer_spk_header:landed,hechzer_spk_lines:landed,kupa_doc_lines:parsed");
+            where f.business_date = date '${TODAY}' and f.kind in ('daily_sales','kupa_doc_lines','doc270_header')`),
+    ).toBe("daily_sales:parsed,doc270_header:landed,kupa_doc_lines:parsed");
     // השורות ב-raw כפי שהגיעו, כולל עברית
     expect(
       psql(`select l.fields[3] from raw.file_lines l join raw.files f on f.id = l.file_id
@@ -281,6 +293,174 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
     expect(psql(`select count(*) from raw.files f where f.kind = 'prt_itrot_store' and f.business_date = date '${month}'`)).toBe("1");
   });
 
+  it("תעודות כניסה, החזרות לספק והעברות: ריצה שלמה פעמיים, ו-mart ומסך התעודות מתמלאים", async () => {
+    const db = createSupabaseIngestDb(client);
+    // פריטים, מחסנים וספקים משלה (94xxx), כדי שמלאי ומכר של הבדיקות האחרות לא ישפיעו על החשבון.
+    const masters = {
+      ...MASTERS,
+      "Prt.txt": file(prtRow(94001, "9940000000011", "מוצר תעודות 1", 9102, 9147), prtRow(94002, "9940000000028", "מוצר תעודות 2", 9103, 9161)),
+      "Store.txt": file([9403, 9401, "סניף תעודות א"], [9412, 9405, "סניף תעודות ב"], [9406, 9490, "מחסן איזון לבדיקה"]),
+      "Suppliers.txt": file(supplierRow(94010, 9461, "ספק תעודות א"), supplierRow(94020, 9462, "ספק תעודות ב")),
+    };
+    const run = (files: Record<string, string>) =>
+      runIngest({ db, connectFtp: async () => new MemoryFtp({ ...masters, ...files }) }, { trigger: "manual", today: TODAY, lookbackDays: 0 });
+    const sales = file(salesRow(9403, TODAY, 94001, "2.00", "5000.00"), salesRow(9412, TODAY, 94001, "1.00", "2500.00"));
+    const kupa = {
+      [`KupaDoc_Header_${D}.txt`]: file(headerRow(974001, 9403, TODAY, "5000.00", 9501)),
+      [`KupaDoc_Lines_${D}.txt`]: file(lineRow(1, 974001, 94001, "2.00", "5000.00")),
+    };
+    const testReceipts = `
+      from core.receipts r
+      join core.suppliers su on su.id = r.supplier_id
+      join core.stores st on st.id = r.store_id
+      where r.comax_doc_id in (9415001, 9415002, 2794001)`;
+    const testTransfers = `from core.transfers t where t.comax_doc_id in (9416001, 9416002, 9416003)`;
+
+    // מחסן איזון הספירות מסומן במסד. הסימון נעשה לפני הריצה, ולכן המחסן נוצר כאן ולא מהקובץ.
+    psql(`insert into core.stores (comax_code, comax_store_id, name, is_stock_adjustment) values (9490, 9406, 'מחסן איזון לבדיקה', true)
+          on conflict (comax_code) do update set is_stock_adjustment = true`);
+
+    const first = await run({
+      [`DailySales_${D}.txt`]: sales,
+      ...kupa,
+      // תעודה 2794101 (מזהה 9415001): 5 יחידות של 94001 ב-2,000 ו-2 של 94002, למחסן 9403 מספק 94010.
+      // תעודה 2794102 (9415002): יחידה אחת של 94002 למחסן 9412 מספק 94020, עם מע"מ בשורה.
+      [`Doc270_Lines_${D}.txt`]: file(
+        receiptLineRow(2794101, 1, 94001, "5.0", "2000.0000", "10000.0000", 9415001),
+        receiptLineRow(2794101, 2, 94002, "2.0", "150.0000", "300.0000", 9415001),
+        receiptLineRow(2794102, 1, 94002, "1.0", "118.0000", "100.0000", 9415002, "18.0000"),
+      ),
+      [`DailyBuy_${D}.txt`]: file(
+        dailyBuyRow(9403, TODAY, 94001, "5.0", "10000.0000", 94010),
+        dailyBuyRow(9403, TODAY, 94002, "2.0", "300.0000", 94010),
+        dailyBuyRow(9412, TODAY, 94002, "0.0", "-50.0000", 94020),
+        dailyBuyRow(9412, TODAY, 94001, "7.0", ".0000", 0),
+      ),
+      [`HechzerSpk_Header_${D}.txt`]: file(returnHeaderRow(2794001, TODAY, 94020, 9412, "150.0000")),
+      [`HechzerSpk_Lines_${D}.txt`]: file(returnLineRow(2794001, 1, 94002, "-1.0", "150.0000", "-150.0000")),
+      [`Doc470_Header_${D}.txt`]: file(
+        transferHeaderRow(4794001, TODAY, 9403, 9412, 9416001),
+        transferHeaderRow(4794002, TODAY, 9412, 9403, 9416002),
+        transferHeaderRow(4794003, TODAY, 9403, 9406, 9416003),
+      ),
+      [`Doc470_Lines_${D}.txt`]: file(
+        transferLineRow(4794001, 1, 94001, "2.0", 9416001),
+        transferLineRow(4794001, 2, 94002, "1.0", 9416001),
+        transferLineRow(4794002, 1, 94002, "1.0", 9416002),
+        transferLineRow(4794003, 1, 94001, "-3.0", 9416003),
+      ),
+    });
+    expect(first.error).toBeNull();
+    expect(first.notes.filter((n) => !n.includes("Prt.txt"))).toEqual([]);
+    expect(first.status).toBe("success");
+
+    expect(
+      psql(`select string_agg(r.comax_doc_type || ':' || r.doc_number || ':' || r.kind || ':' || st.comax_code || ':' || su.comax_code || ':' || r.received_on || ':' || r.total_cost::float,
+                              ',' order by r.comax_doc_id) ${testReceipts}`),
+    ).toBe(
+      `hechzer_spk:2794001:supplier_return:9405:9462:${TODAY}:150,270:2794101:receipt:9401:9461:${TODAY}:10300,270:2794102:receipt:9405:9462:${TODAY}:100`,
+    );
+    expect(
+      psql(`select string_agg(r.doc_number || '/' || l.line_no || ':' || l.qty::float || 'x' || l.unit_cost::float || '=' || l.line_total::float, ',' order by r.comax_doc_id, l.line_no)
+            from core.receipt_lines l join core.receipts r on r.id = l.receipt_id where r.comax_doc_id in (9415001, 9415002, 2794001)`),
+    ).toBe("2794001/1:1x150=150,2794101/1:5x2000=10000,2794101/2:2x150=300,2794102/1:1x100=100");
+    // העברות: שתי תעודות רגילות; התעודה מול מחסן איזון הספירות אינה נכתבת.
+    expect(psql(`select count(*), sum(t.qty)::float, count(distinct t.comax_doc_id), bool_and(t.transfer_date = date '${TODAY}' and t.unit_cost is null) ${testTransfers}`)).toBe(
+      "3|4|2|t",
+    );
+    expect(
+      psql(`select string_agg(f.kind || ':' || f.parse_status || ':' || coalesce(f.rows_parsed, -1) || ':' || coalesce(f.rows_failed, 0), ',' order by f.kind)
+            from raw.files f where f.business_date = date '${TODAY}'
+              and f.kind in ('doc270_lines','daily_buy','hechzer_spk_header','hechzer_spk_lines','doc470_header','doc470_lines')`),
+    ).toBe("daily_buy:parsed:4:0,doc270_lines:parsed:3:0,doc470_header:parsed:3:0,doc470_lines:parsed:3:0,hechzer_spk_header:parsed:1:0,hechzer_spk_lines:parsed:1:0");
+    expect(
+      psql(`select count(*) from raw.parse_errors e join raw.files f on f.id = e.file_id
+            where f.business_date = date '${TODAY}' and f.kind in ('doc270_lines','daily_buy','hechzer_spk_header','hechzer_spk_lines','doc470_header','doc470_lines')`),
+    ).toBe("0");
+    expect(psql(`select count(*) from raw.ingest_runs r, jsonb_array_elements(r.steps) e where r.id = ${first.runId} and e ->> 'step' in ('receipts', 'transfers')`)).toBe("2");
+
+    // mart: הפונקציות הקיימות מתמלאות מהתעודות, בלי שינוי.
+    expect(
+      psql(`select t.last_unit_cost::float, su.comax_code, t.first_receipt_date, t.last_receipt_date
+            from mart.product_stats t join core.products p on p.id = t.product_id left join core.suppliers su on su.id = t.last_supplier_id
+            where p.comax_item_id = 94001`),
+    ).toBe(`2000|9461|${TODAY}|${TODAY}`);
+    // FIFO ברמת הרשת: נכנסו 5 יחידות של 94001 ונמכרו 3 (בשני מחסנים) באותו יום.
+    expect(
+      psql(`select string_agg(s.doc_number || ':' || p.comax_item_id || ':' || s.qty_received::float || ':' || s.qty_sold::float || ':' || s.qty_remaining::float || ':' || s.remaining_value::float,
+                              ',' order by s.doc_number, p.comax_item_id)
+            from mart.receipt_line_status s join core.products p on p.id = s.product_id where p.comax_item_id in (94001, 94002)`),
+    ).toBe("2794101:94001:5:3:2:4000,2794101:94002:2:0:2:300,2794102:94002:1:0:1:100");
+    // ההחזרה לספק אינה שורת קליטה, ונספרת בנפרד בקניות מהספק.
+    expect(
+      psql(`select string_agg(su.comax_code || ':' || m.receipts_total::float || ':' || m.returns_total::float || ':' || m.receipts_count, ',' order by su.comax_code)
+            from mart.supplier_purchases_monthly m join core.suppliers su on su.id = m.supplier_id
+            where su.comax_code in (9461, 9462) and m.month = date_trunc('month', date '${TODAY}')::date`),
+    ).toBe("9461:10300:0:1,9462:100:150:1");
+    // ה-view שמסך התעודות קורא: השורה היקרה מסומנת מעל הסף, עם ספק, מחסן וחלון החזרה.
+    expect(
+      psql(`select a.supplier_name, a.store_name, a.above_cost_threshold, a.return_deadline - a.received_on, a.qty_remaining::float
+            from app.receipt_alerts a join core.products p on p.id = a.product_id where p.comax_item_id = 94001`),
+    ).toBe("ספק תעודות א|סניף תעודות א|t|14|2");
+    expect(psql(`select bool_or(a.above_cost_threshold) from app.receipt_alerts a join core.products p on p.id = a.product_id where p.comax_item_id = 94002`)).toBe("f");
+
+    // החלטה על שורה 2 של התעודה הראשונה: היא לא תימחק גם כשקומקס ישלח את התעודה בלעדיה.
+    psql(`insert into app.receipt_decisions (receipt_line_id, action)
+          select l.id, 'keep' from core.receipt_lines l join core.receipts r on r.id = l.receipt_id
+          where r.comax_doc_id = 9415001 and l.line_no = 2`);
+    const receiptIds = psql(`select string_agg(r.id::text, ',' order by r.comax_doc_id) ${testReceipts}`);
+
+    // ריצה שנייה על אותם קבצים: הכול מדולג, ושום דבר לא מוכפל.
+    const same = await run({
+      [`DailySales_${D}.txt`]: sales,
+      ...kupa,
+      [`Doc270_Lines_${D}.txt`]: file(
+        receiptLineRow(2794101, 1, 94001, "5.0", "2000.0000", "10000.0000", 9415001),
+        receiptLineRow(2794101, 2, 94002, "2.0", "150.0000", "300.0000", 9415001),
+        receiptLineRow(2794102, 1, 94002, "1.0", "118.0000", "100.0000", 9415002, "18.0000"),
+      ),
+      [`DailyBuy_${D}.txt`]: file(
+        dailyBuyRow(9403, TODAY, 94001, "5.0", "10000.0000", 94010),
+        dailyBuyRow(9403, TODAY, 94002, "2.0", "300.0000", 94010),
+        dailyBuyRow(9412, TODAY, 94002, "0.0", "-50.0000", 94020),
+        dailyBuyRow(9412, TODAY, 94001, "7.0", ".0000", 0),
+      ),
+      [`HechzerSpk_Header_${D}.txt`]: file(returnHeaderRow(2794001, TODAY, 94020, 9412, "150.0000")),
+      [`HechzerSpk_Lines_${D}.txt`]: file(returnLineRow(2794001, 1, 94002, "-1.0", "150.0000", "-150.0000")),
+    });
+    expect(same.error).toBeNull();
+    expect(same.status).toBe("success");
+    expect(same.filesUnchanged).toBeGreaterThanOrEqual(4);
+    expect(psql(`select count(*), bool_and(r.ingest_run_id = ${first.runId}) ${testReceipts}`)).toBe("3|t");
+
+    // ריצה שלישית: קומקס שלח את התעודה הראשונה מחדש, בכמות אחרת ובלי שורה 2, וההחזרה כבר אינה בקבצים.
+    const third = await run({
+      [`DailySales_${D}.txt`]: sales,
+      ...kupa,
+      [`Doc270_Lines_${D}.txt`]: file(
+        receiptLineRow(2794101, 1, 94001, "4.0", "2000.0000", "8000.0000", 9415001),
+        receiptLineRow(2794102, 1, 94002, "1.0", "118.0000", "100.0000", 9415002, "18.0000"),
+      ),
+      [`DailyBuy_${D}.txt`]: file(dailyBuyRow(9403, TODAY, 94001, "4.0", "8000.0000", 94010), dailyBuyRow(9412, TODAY, 94002, "1.0", "100.0000", 94020)),
+      [`Doc470_Header_${D}.txt`]: file(transferHeaderRow(4794001, TODAY, 9403, 9412, 9416001)),
+      [`Doc470_Lines_${D}.txt`]: file(transferLineRow(4794001, 1, 94001, "6.0", 9416001)),
+    });
+    expect(third.error).toBeNull();
+    expect(third.status).toBe("success");
+    // אותן תעודות (אותם מזהים במסד), לא תעודות חדשות; התעודה שלא נשלחה שוב נשארת.
+    expect(psql(`select string_agg(r.id::text, ',' order by r.comax_doc_id) ${testReceipts}`)).toBe(receiptIds);
+    expect(
+      psql(`select string_agg(l.line_no || ':' || l.qty::float, ',' order by l.line_no), max(r.total_cost)::float
+            from core.receipt_lines l join core.receipts r on r.id = l.receipt_id where r.comax_doc_id = 9415001`),
+    ).toBe("1:4,2:2|8000");
+    expect(psql(`select count(*), sum(t.qty)::float ${testTransfers}`)).toBe("1|6");
+    expect(psql(`select count(*) from raw.ingest_runs r, jsonb_array_elements(r.steps) e where r.id = ${third.runId} and e ->> 'step' = 'receipts' and (e ->> 'keptLines')::int = 1`)).toBe("1");
+    expect(psql(`select s.qty_received::float, s.qty_sold::float from mart.receipt_line_status s join core.products p on p.id = s.product_id where p.comax_item_id = 94001`)).toBe(
+      "4|3",
+    );
+    expect(psql(`select count(*) from raw.ingest_runs where status = 'running'`)).toBe("0");
+  });
+
   it("כל פעולה של IngestDb מול הפונקציה שלה: שמות פרמטרים, צורת jsonb וערכים חוזרים", async () => {
     const db = createSupabaseIngestDb(client);
     const day = addDays(TODAY, -400); // יום רחוק, כדי לא לגעת בנתוני הבדיקה האחרת
@@ -348,7 +528,10 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
       expect(psql(`select comax_agent_id, job_role, origin from core.employees where comax_agent_code = '9821'`)).toBe("98210|manager|manual");
 
       const store = (await db.loadStores()).find((s) => s.comaxCode === 9811);
-      expect(store).toEqual({ id: expect.any(Number), comaxCode: 9811, comaxStoreId: 9812 });
+      expect(store).toEqual({ id: expect.any(Number), comaxCode: 9811, comaxStoreId: 9812, isStockAdjustment: false });
+      expect(await db.upsertStores([{ comax_code: 9813, comax_store_id: 9814, name: "מחסן שני" }])).toBe(1);
+      const storeId2 = (await db.loadStores()).find((s) => s.comaxCode === 9813)?.id ?? 0;
+      expect(storeId2).toBeGreaterThan(0);
       const products = await db.loadProductIds();
       const p1 = products.get(98001) ?? 0;
       const p3 = products.get(98003) ?? 0;
@@ -439,6 +622,94 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
       await expect(db.replaceStockDay(day, [{ ...stockRowOf(p1, 1), stock_date: addDays(day, 1) }], runId)).rejects.toThrow(/every row must have stock_date/);
       await expect(db.replaceStockDay(addDays(TODAY, 5), [{ ...stockRowOf(p1, 1), stock_date: addDays(TODAY, 5) }], runId)).rejects.toThrow(/invalid date/);
       expect(psql(`select count(*) from core.stock_daily where stock_date = date '${day}'`)).toBe("1");
+
+      // תעודות כניסה והחזרות: upsert לפי תעודה
+      const receiptDoc = (docId: number, lines: { line_no: number; product_id: number; qty: number; unit_cost: number }[]) => ({
+        comax_doc_type: "270",
+        comax_doc_id: docId,
+        doc_number: `27${docId}`,
+        kind: "receipt" as const,
+        supplier_id: sid1,
+        store_id: storeId,
+        received_on: day,
+        total_cost: 100,
+        lines,
+      });
+      expect(
+        await db.upsertReceipts(
+          [
+            receiptDoc(98501, [
+              { line_no: 1, product_id: p1, qty: 2, unit_cost: 10.1234 },
+              { line_no: 2, product_id: p3, qty: 1, unit_cost: 0 },
+            ]),
+            { ...receiptDoc(2798502, [{ line_no: 1, product_id: p1, qty: 1, unit_cost: 5 }]), comax_doc_type: "hechzer_spk", kind: "supplier_return" as const },
+          ],
+          runId,
+        ),
+      ).toEqual({ documents: 2, lines: 3, removedLines: 0, keptLines: 0 });
+      const testReceipts = `from core.receipts r where (r.comax_doc_type, r.comax_doc_id) in (('270', 98501), ('hechzer_spk', 2798502))`;
+      expect(psql(`select string_agg(r.kind || ':' || r.doc_number || ':' || r.received_on || ':' || r.ingest_run_id, ',' order by r.comax_doc_id) ${testReceipts}`)).toBe(
+        `receipt:2798501:${day}:${runId},supplier_return:272798502:${day}:${runId}`,
+      );
+      // תעודה שנשלחה שוב ביום מאוחר יותר ובלי שורה 2: היא מחליפה את עצמה, ויום הכניסה לא זז קדימה
+      expect(
+        await db.upsertReceipts([{ ...receiptDoc(98501, [{ line_no: 1, product_id: p1, qty: 3, unit_cost: 11 }]), received_on: addDays(day, 1), supplier_id: sid2 }], runId),
+      ).toEqual({ documents: 1, lines: 1, removedLines: 1, keptLines: 0 });
+      expect(
+        psql(`select r.received_on, r.supplier_id, count(l.id), sum(l.qty)::float, sum(l.line_total)::float
+              from core.receipts r join core.receipt_lines l on l.receipt_id = r.id
+              where r.comax_doc_type = '270' and r.comax_doc_id = 98501 group by 1, 2`),
+      ).toBe(`${day}|${sid2}|1|3|33`);
+      // שורה שהחלטה מצביעה עליה נשארת גם כשאינה בגרסה החדשה של התעודה
+      psql(`insert into app.receipt_decisions (receipt_line_id, action)
+            select l.id, 'keep' from core.receipt_lines l join core.receipts r on r.id = l.receipt_id
+            where r.comax_doc_type = '270' and r.comax_doc_id = 98501 and l.line_no = 1`);
+      expect(await db.upsertReceipts([receiptDoc(98501, [{ line_no: 5, product_id: p1, qty: 1, unit_cost: 1 }])], runId)).toEqual({
+        documents: 1,
+        lines: 1,
+        removedLines: 0,
+        keptLines: 1,
+      });
+      expect(psql(`select string_agg(l.line_no::text, ',' order by l.line_no) from core.receipt_lines l join core.receipts r on r.id = l.receipt_id where r.comax_doc_id = 98501 and r.comax_doc_type = '270'`)).toBe("1,5");
+      expect(await db.upsertReceipts([], runId)).toEqual({ documents: 0, lines: 0, removedLines: 0, keptLines: 0 });
+      await expect(db.upsertReceipts([receiptDoc(98503, [])], runId)).rejects.toThrow(/at least one line/);
+      await expect(db.upsertReceipts([receiptDoc(98503, [{ line_no: 1, product_id: p1, qty: 0, unit_cost: 1 }])], runId)).rejects.toThrow(/qty > 0/);
+      await expect(
+        db.upsertReceipts([receiptDoc(98503, [{ line_no: 1, product_id: p1, qty: 1, unit_cost: 1 }, { line_no: 1, product_id: p3, qty: 1, unit_cost: 1 }])], runId),
+      ).rejects.toThrow(/line number appears twice/);
+      const twice = receiptDoc(98503, [{ line_no: 1, product_id: p1, qty: 1, unit_cost: 1 }]);
+      await expect(db.upsertReceipts([twice, twice], runId)).rejects.toThrow(/appears twice in p_docs/);
+      await expect(db.upsertReceipts([{ ...twice, received_on: addDays(TODAY, 5) }], runId)).rejects.toThrow(/valid received_on/);
+      await expect(db.upsertReceipts([twice], runId + 100000)).rejects.toThrow(/is not running/);
+      expect(psql(`select count(*) from core.receipts where comax_doc_id = 98503`)).toBe("0");
+
+      // העברות: החלפת יום שלם
+      const transferRowOf = (docId: number, lineNo: number, qty: number) => ({
+        comax_doc_id: docId,
+        line_no: lineNo,
+        transfer_date: day,
+        from_store_id: storeId,
+        to_store_id: storeId2,
+        product_id: p1,
+        qty,
+      });
+      expect(await db.replaceTransfersDay(day, [transferRowOf(98601, 1, 2), transferRowOf(98601, 2, 1), transferRowOf(98602, 1, 4)], runId)).toEqual({
+        written: 3,
+        removed: 0,
+      });
+      expect(await db.replaceTransfersDay(day, [transferRowOf(98601, 1, 5)], runId)).toEqual({ written: 1, removed: 2 });
+      expect(psql(`select count(*), sum(qty)::float, bool_and(unit_cost is null and ingest_run_id = ${runId}) from core.transfers where transfer_date = date '${day}'`)).toBe(
+        "1|5|t",
+      );
+      // תעודה שרשומה תחת יום אחר עוברת ליום החדש ואינה מוכפלת
+      const nextDay = addDays(day, 1);
+      expect(await db.replaceTransfersDay(nextDay, [{ ...transferRowOf(98601, 1, 6), transfer_date: nextDay }], runId)).toEqual({ written: 1, removed: 0 });
+      expect(psql(`select string_agg(transfer_date::text || ':' || qty::float, ',') from core.transfers where comax_doc_id = 98601`)).toBe(`${nextDay}:6`);
+      await expect(db.replaceTransfersDay(day, [], runId)).rejects.toThrow(/no rows/);
+      await expect(db.replaceTransfersDay(day, [{ ...transferRowOf(98603, 1, 1), transfer_date: nextDay }], runId)).rejects.toThrow(/every row must have transfer_date/);
+      await expect(db.replaceTransfersDay(addDays(TODAY, 5), [{ ...transferRowOf(98603, 1, 1), transfer_date: addDays(TODAY, 5) }], runId)).rejects.toThrow(/invalid date/);
+      // המחסנים מוחזרים עם הדגל של מחסן איזון הספירות
+      expect((await db.loadStores()).find((st) => st.id === storeId)).toMatchObject({ isStockAdjustment: false });
 
       const martSteps = await db.refreshMart(day);
       expect(Array.isArray(martSteps) && (martSteps as { step: string }[])[0]?.step).toBe("sales");

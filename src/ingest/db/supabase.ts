@@ -20,13 +20,15 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { FileKind } from "../file-kinds";
 import type { ExistingEmployee, ExistingStore, ExistingSupplier, ProductCostRow } from "../resolve";
 import type { CostKind, RawLine } from "../types";
-import type { DayReplaceResult, IngestDb, LandedFile } from "./port";
+import type { DayReplaceResult, IngestDb, LandedFile, ReceiptsWriteResult } from "./port";
 
 /** כמה שורות של ישות אב בקריאה אחת. */
 const MASTER_BATCH = 2000;
 /** שורות raw בקריאה אחת: עד מספר השורות הזה, ועד בערך הגודל הזה בתווים. */
 const RAW_BATCH_LINES = 2000;
 const RAW_BATCH_CHARS = 1_000_000;
+/** כמה תעודות (כניסה או החזרה) בקריאה אחת. ביום רגיל יש כעשר. */
+const RECEIPT_DOC_BATCH = 200;
 /** כמה מזהי מוצר בקריאת עלויות אחת. */
 const COST_BATCH = 5000;
 
@@ -177,9 +179,16 @@ export function createSupabaseIngestDb(client: SupabaseClient): IngestDb {
 
     // ── קריאת מפות ──
     async loadStores() {
-      type Row = { id: number; comax_code: number; comax_store_id: number | null };
+      type Row = { id: number; comax_code: number; comax_store_id: number | null; is_stock_adjustment?: boolean };
       const rows = await call<Row[]>("lookup", { p_what: "stores" });
-      return rows.map((r): ExistingStore => ({ id: r.id, comaxCode: r.comax_code, comaxStoreId: r.comax_store_id }));
+      return rows.map(
+        (r): ExistingStore => ({
+          id: r.id,
+          comaxCode: r.comax_code,
+          comaxStoreId: r.comax_store_id,
+          isStockAdjustment: r.is_stock_adjustment === true,
+        }),
+      );
     },
 
     async loadEmployees() {
@@ -296,6 +305,39 @@ export function createSupabaseIngestDb(client: SupabaseClient): IngestDb {
         ...(r.stock_value === null ? {} : { stock_value: r.stock_value }),
       }));
       return replaceDay("replace_stock_day", date, payload, runId);
+    },
+
+    // ── core: תעודות ──
+    async upsertReceipts(docs, runId) {
+      const total: ReceiptsWriteResult = { documents: 0, lines: 0, removedLines: 0, keptLines: 0 };
+      // כל תעודה שלמה בתוך אצווה אחת, כך שתעודה נכתבת כולה או לא נכתבת.
+      for (const batch of chunks(docs, RECEIPT_DOC_BATCH)) {
+        const r = await call<{ documents: number; lines: number; removed_lines: number; kept_lines: number }>(
+          "upsert_receipts",
+          { p_run_id: runId, p_docs: batch },
+        );
+        total.documents += Number(r.documents);
+        total.lines += Number(r.lines);
+        total.removedLines += Number(r.removed_lines);
+        total.keptLines += Number(r.kept_lines);
+      }
+      return total;
+    },
+
+    async replaceTransfersDay(date, rows, runId) {
+      if (rows.some((r) => r.transfer_date !== date)) {
+        throw new Error(`ingest.replace_transfers_day: every row must have transfer_date ${date}`);
+      }
+      // התאריך עובר כפרמטר ולא בכל שורה: יום של ספירת מלאי הוא כמה אלפי שורות.
+      const payload = rows.map((r) => ({
+        comax_doc_id: r.comax_doc_id,
+        line_no: r.line_no,
+        from_store_id: r.from_store_id,
+        to_store_id: r.to_store_id,
+        product_id: r.product_id,
+        qty: r.qty,
+      }));
+      return replaceDay("replace_transfers_day", date, payload, runId);
     },
 
     // ── mart ותחזוקה ──

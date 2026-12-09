@@ -21,9 +21,11 @@ import type {
   ProductGroupRow,
   ProductSupplierCoreRow,
   RawLine,
+  ReceiptDocCore,
   SaleLineCoreRow,
   SalesDailyCoreRow,
   StockDailyCoreRow,
+  TransferCoreRow,
 } from "../types";
 
 export type RunTrigger = "cron" | "manual" | "backfill";
@@ -63,6 +65,13 @@ export type FileOutcome = {
 };
 
 export type DayReplaceResult = { written: number; removed: number };
+
+/**
+ * documents ו-lines: כמה תעודות ושורות נכתבו. removedLines: שורות שהיו בגרסה הקודמת של
+ * תעודה ואינן בחדשה, ונמחקו. keptLines: שורות כאלה שנשארו, כי החלטה במסך התעודות
+ * מצביעה עליהן.
+ */
+export type ReceiptsWriteResult = { documents: number; lines: number; removedLines: number; keptLines: number };
 
 export interface IngestDb {
   // ── ריצות ──
@@ -128,6 +137,16 @@ export interface IngestDb {
   replaceSaleLinesDay(date: string, rows: readonly SaleLineCoreRow[], runId: number): Promise<DayReplaceResult>;
   /** תמונת המלאי של יום אחד, באותם כללים: היום מוחלף בפעולה אחת, ורשימה ריקה נדחית. */
   replaceStockDay(date: string, rows: readonly StockDailyCoreRow[], runId: number): Promise<DayReplaceResult>;
+
+  // ── core: תעודות ──
+  /**
+   * תעודות כניסה והחזרות לספק, בפעולה אחת. כל תעודה נכתבת לפי המפתח הטבעי שלה (סוג
+   * ומזהה): תעודה שנשלחה שוב מחליפה את עצמה, ותעודות שאינן ברשימה לא נוגעים בהן.
+   * אין מחיקת תעודות. יום הכניסה של תעודה קיימת אינו זז קדימה.
+   */
+  upsertReceipts(docs: readonly ReceiptDocCore[], runId: number): Promise<ReceiptsWriteResult>;
+  /** ההעברות של יום אחד, בהחלפת יום שלם ובאותם כללים כמו המכר: רשימה ריקה נדחית. */
+  replaceTransfersDay(date: string, rows: readonly TransferCoreRow[], runId: number): Promise<DayReplaceResult>;
 
   // ── mart ותחזוקה ──
   /** מרענן את mart מהתאריך הנתון. מחזיר את פירוט השלבים של mart.refresh_all. */

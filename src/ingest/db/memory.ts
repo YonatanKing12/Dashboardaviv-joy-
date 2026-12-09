@@ -10,11 +10,13 @@ import type {
   ParseIssue,
   ProductSupplierCoreRow,
   RawLine,
+  ReceiptDocCore,
   SaleLineCoreRow,
   SalesDailyCoreRow,
   StockDailyCoreRow,
+  TransferCoreRow,
 } from "../types";
-import type { FileOutcome, IngestDb, LandedFile, RunOutcome, RunTrigger } from "./port";
+import type { FileOutcome, IngestDb, LandedFile, ReceiptsWriteResult, RunOutcome, RunTrigger } from "./port";
 
 export type MemoryRun = {
   id: number;
@@ -69,6 +71,12 @@ export class MemoryDb implements IngestDb {
   suppliers: MemorySupplier[] = [];
   productSuppliers = new Map<string, ProductSupplierCoreRow>();
   stockDaily = new Map<string, StockDailyCoreRow & { runId: number }>();
+  /** מפתח: סוג|מזהה. */
+  receipts = new Map<string, ReceiptDocCore & { runId: number }>();
+  /** שורות תעודה שהחלטה מצביעה עליהן ("סוג|מזהה|שורה"): אינן נמחקות, כמו במסד. */
+  decidedReceiptLines = new Set<string>();
+  /** מפתח: מזהה תעודה|שורה. */
+  transfers = new Map<string, TransferCoreRow & { runId: number }>();
   departments = new Map<number, string>();
   productGroups = new Map<number, { displayCode: string | null; name: string }>();
   productCosts: ProductCostRow[] = [];
@@ -96,6 +104,17 @@ export class MemoryDb implements IngestDb {
     const id = this.id();
     this.stores.push({ id, comaxCode, comaxStoreId, name, kind: "branch" });
     return id;
+  }
+  addSupplier(comaxCode: number, comaxSupplierId: number, name: string): number {
+    const id = this.id();
+    this.suppliers.push({ id, comaxCode, comaxSupplierId, name, isPlaceholder: false });
+    return id;
+  }
+  receipt(docType: string, docId: number): (ReceiptDocCore & { runId: number }) | undefined {
+    return this.receipts.get(`${docType}|${docId}`);
+  }
+  transfersOn(date: string): (TransferCoreRow & { runId: number })[] {
+    return [...this.transfers.values()].filter((r) => r.transfer_date === date);
   }
   salesOn(date: string): (SalesDailyCoreRow & { runId: number })[] {
     return [...this.salesDaily.values()].filter((r) => r.sale_date === date);
@@ -205,7 +224,12 @@ export class MemoryDb implements IngestDb {
   // ── קריאת מפות ──
   async loadStores(): Promise<ExistingStore[]> {
     this.guard("loadStores");
-    return this.stores.map((s) => ({ id: s.id, comaxCode: s.comaxCode, comaxStoreId: s.comaxStoreId }));
+    return this.stores.map((s) => ({
+      id: s.id,
+      comaxCode: s.comaxCode,
+      comaxStoreId: s.comaxStoreId,
+      isStockAdjustment: s.isStockAdjustment === true,
+    }));
   }
   async loadEmployees(): Promise<ExistingEmployee[]> {
     return this.employees.map((e) => ({ id: e.id, comaxAgentId: e.comaxAgentId, comaxAgentCode: e.comaxAgentCode }));
@@ -454,6 +478,60 @@ export class MemoryDb implements IngestDb {
       if (!fresh.has(key)) removed += 1;
     }
     for (const [key, r] of fresh) this.stockDaily.set(key, r);
+    return { written: rows.length, removed };
+  }
+
+  // ── core: תעודות ──
+  async upsertReceipts(docs: readonly ReceiptDocCore[], runId: number): Promise<ReceiptsWriteResult> {
+    this.guard("upsertReceipts");
+    const result: ReceiptsWriteResult = { documents: 0, lines: 0, removedLines: 0, keptLines: 0 };
+    const seen = new Set<string>();
+    for (const doc of docs) {
+      const key = `${doc.comax_doc_type}|${doc.comax_doc_id}`;
+      if (seen.has(key)) throw new Error("a document appears twice");
+      seen.add(key);
+      if (doc.lines.length === 0) throw new Error("every document needs at least one line");
+      if (doc.lines.some((l) => l.qty <= 0 || l.unit_cost < 0 || l.line_no <= 0)) throw new Error("check: receipt_lines");
+      if (new Set(doc.lines.map((l) => l.line_no)).size !== doc.lines.length) throw new Error("unique: receipt_lines");
+      const prev = this.receipts.get(key);
+      const fresh = new Set(doc.lines.map((l) => l.line_no));
+      const lines = doc.lines.map((l) => ({ ...l }));
+      for (const old of prev?.lines ?? []) {
+        if (fresh.has(old.line_no)) continue;
+        if (this.decidedReceiptLines.has(`${key}|${old.line_no}`)) {
+          lines.push(old);
+          result.keptLines += 1;
+        } else {
+          result.removedLines += 1;
+        }
+      }
+      // יום הכניסה של תעודה קיימת אינו זז קדימה.
+      const receivedOn = prev && prev.received_on < doc.received_on ? prev.received_on : doc.received_on;
+      this.receipts.set(key, { ...doc, received_on: receivedOn, lines, runId });
+      result.documents += 1;
+      result.lines += doc.lines.length;
+    }
+    return result;
+  }
+
+  async replaceTransfersDay(
+    date: string,
+    rows: readonly TransferCoreRow[],
+    runId: number,
+  ): Promise<{ written: number; removed: number }> {
+    this.guard("replaceTransfersDay", date);
+    if (rows.length === 0) throw new Error(`no rows for ${date}; an existing day is not replaced by an empty one`);
+    if (rows.some((r) => r.transfer_date !== date)) throw new Error(`every row must have transfer_date ${date}`);
+    const fresh = new Map(rows.map((r) => [`${r.comax_doc_id}|${r.line_no}`, { ...r, runId }]));
+    if (fresh.size !== rows.length) throw new Error("unique: transfers");
+    const freshDocs = new Set(rows.map((r) => r.comax_doc_id));
+    let removed = 0;
+    for (const [key, r] of this.transfers) {
+      if (r.transfer_date !== date && !freshDocs.has(r.comax_doc_id)) continue;
+      this.transfers.delete(key);
+      if (!fresh.has(key)) removed += 1;
+    }
+    for (const [key, r] of fresh) this.transfers.set(key, r);
     return { written: rows.length, removed };
   }
 
