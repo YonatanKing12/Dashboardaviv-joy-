@@ -8,7 +8,7 @@ import { takeWholeReceipts } from "./domain/receipt-groups";
 import { sortByUrgency, sortStuck, toReceiptLine, type ReceiptLine } from "./domain/receipt-status";
 import { readSettings, type ReceiptSettings } from "./domain/settings";
 import type { FollowUp, ReceiptsPageData, TodayData } from "./view-models";
-import type { DecisionAction, DecisionExecution, ReceiptAlertRow } from "./types";
+import type { DecisionAction, DecisionExecution, OpeningStockBasis, ReceiptAlertRow } from "./types";
 
 const WINDOW_DAYS = 14;
 const ALERT_DAYS = 3;
@@ -51,6 +51,8 @@ type Seed = {
   sold: number;
   /** תאריך החזרה שנקבע ידנית, בימים מהיום. */
   overrideIn?: number;
+  /** על מה נשען "נמכר". בלי ערך: תמונת מלאי מלפני הקליטה. */
+  basis?: OpeningStockBasis;
   decision?: {
     id: number;
     action: DecisionAction;
@@ -65,7 +67,7 @@ type Seed = {
 const SEEDS: Seed[] = [
   // דורשות החלטה
   { line: 101, receipt: 11, supplier: "ספק לדוגמה א", store: 1, product: "רמקול נייד לדוגמה, דגם גדול", age: 14, cost: 1800, received: 4, sold: 1 },
-  { line: 102, receipt: 12, supplier: "ספק לדוגמה ב", store: 2, product: "טלפון לדוגמה 256GB שחור", age: 13, cost: 3950, received: 6, sold: 4 },
+  { line: 102, receipt: 12, supplier: "ספק לדוגמה ב", store: 2, product: "טלפון לדוגמה 256GB שחור", age: 13, cost: 3950, received: 6, sold: 0, basis: "unknown" },
   {
     line: 103,
     receipt: 13,
@@ -77,7 +79,7 @@ const SEEDS: Seed[] = [
     received: 2,
     sold: 0,
   },
-  { line: 104, receipt: 13, supplier: "ספק לדוגמה עם שם ארוך במיוחד בע״מ, סחר והפצה", store: 1, product: "אוזניות לדוגמה, מהדורה מיוחדת", age: 12, cost: 1290, received: 10, sold: 3 },
+  { line: 104, receipt: 13, supplier: "ספק לדוגמה עם שם ארוך במיוחד בע״מ, סחר והפצה", store: 1, product: "אוזניות לדוגמה, מהדורה מיוחדת", age: 12, cost: 1290, received: 10, sold: 3, basis: "back_calculated" },
   { line: 105, receipt: 14, supplier: "ספק לדוגמה ג", store: 3, product: "שעון חכם לדוגמה", age: 4, cost: 1650, received: 5, sold: 1, overrideIn: 3 },
   // במעקב
   { line: 111, receipt: 15, supplier: "ספק לדוגמה א", store: 1, product: "טאבלט לדוגמה 11 אינץ׳", age: 6, cost: 2200, received: 8, sold: 2 },
@@ -133,6 +135,7 @@ function toRow(seed: Seed): ReceiptAlertRow {
     decision_note: seed.decision?.note ?? null,
     decision_qty: null,
     decision_discount_pct: seed.decision?.discountPct ?? null,
+    opening_stock_basis: seed.basis ?? "snapshot_before",
   };
 }
 

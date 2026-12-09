@@ -39,6 +39,12 @@ describe("classifyStuck", () => {
     expect(classifyStuck({ ...base, stockQty: -2 })).toBeNull();
   });
 
+  it("יתרה לא סבירה (פריט שירות עם מיליוני יחידות): לא נכנס, גם אם יש לו מחיר", () => {
+    expect(classifyStuck({ ...base, stockQty: 110_120_057 })).toBeNull();
+    expect(classifyStuck({ ...base, stockQty: 100_000 })).toBeNull();
+    expect(classifyStuck({ ...base, stockQty: 99_999 })?.kind).toBe("not_moving");
+  });
+
   it("עודף: רק היחידות שמעבר לימי העודף תקועות", () => {
     const r = classifyStuck({ ...base, stockQty: 100, stockValue: 5000, ratePerDay: 1, daysSinceLastSale: 1 });
     expect(r).toEqual({ kind: "overstock", stuckQty: 40, stuckValue: 2000, coverDays: 100 });

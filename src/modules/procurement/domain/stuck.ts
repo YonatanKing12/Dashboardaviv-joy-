@@ -13,16 +13,26 @@
  * - פריט שנקלט לראשונה לפני פחות מ-newProductGraceDays ימים לא נכנס לרשימה (כלל מהמערכת הישנה).
  *   כשתאריך הקליטה הראשונה לא ידוע, אין חסד.
  * - פריט בלי מלאי (או במלאי שלילי) לא נכנס.
- * - שווי: שווי המלאי מקומקס אם קיים; אחרת כמות × מחיר הקנייה האחרון; אחרת "אין נתון" (null), לא 0.
+ * - פריט שהיתרה הרשומה שלו אינה סבירה (IMPLAUSIBLE_STOCK_QTY ומעלה) לא נכנס: בקומקס יש
+ *   פריטי שירות עם יתרות של מיליוני יחידות, והן אינן סחורה.
+ * - שווי: לפי מחיר הקנייה האחרון. קודם שווי המלאי מהמסד (mart.product_stats.stock_value, הגירה
+ *   0038: היתרה × העלות שבתוקף ביום תמונת המלאי; בקובצי קומקס עצמם אין שווי מלאי); אחרת
+ *   כמות × העלות שבתעודת הכניסה האחרונה; אחרת "אין נתון" (null), לא 0.
  * - הקצב הוא אותו קצב של חישוב ההזמנה (אותו חלון תצפית), כדי שפריט לא יופיע גם ב"להזמין" וגם ב"עודף".
  * - רק מחסנים שנספרים במלאי; הסיווג מהמסד.
  */
 
 export type StuckKind = "not_moving" | "overstock";
 
+/**
+ * יתרה שממנה ומעלה המלאי הרשום אינו סחורה אמיתית. אותו סף כמו במסד (הגירה 0038), ונקבע
+ * מול הקבצים האמיתיים: שתי היתרות החריגות היו מעל 100,000, והגדולה הבאה אחריהן 8,640.
+ */
+export const IMPLAUSIBLE_STOCK_QTY = 100_000;
+
 export type StuckInput = {
   stockQty: number;
-  /** שווי המלאי מקומקס. null כשאין. */
+  /** שווי המלאי לפי מחיר הקנייה האחרון, מהמסד. null כשאין עלות לפריט. */
   stockValue: number | null;
   /** מחיר הקנייה האחרון ליחידה. null כשאין. */
   lastUnitCost: number | null;
@@ -59,6 +69,7 @@ export function unitCostOf(input: Pick<StuckInput, "stockQty" | "stockValue" | "
 
 export function classifyStuck(input: StuckInput): StuckResult | null {
   if (!(input.stockQty > 0)) return null;
+  if (input.stockQty >= IMPLAUSIBLE_STOCK_QTY) return null;
   const age = input.daysSinceFirstReceipt;
   if (age !== null && age >= 0 && age < input.newProductGraceDays) return null;
 

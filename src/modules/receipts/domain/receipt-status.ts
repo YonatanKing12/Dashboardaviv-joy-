@@ -22,8 +22,17 @@
  *     בדיוק הסף (בדיוק חצי, בסף 50) אינה מתריעה. 100 = כל מה שנשאר.
  *   - החלטה שבוצעה, וגם "ראיתי, משאיר", סוגרת את השורה גם אם הסחורה עדיין במלאי.
  *   - שורה עם החלטה נשארת במעקב הביצוע גם אם נמכרה בינתיים, עד שמסמנים בוצע או מבטלים.
+ *
+ * על מה "נמכר" נשען (הגירות 0037, 0038). כדי לדעת כמה מהתעודה נמכר צריך לדעת כמה מלאי של
+ * הפריט היה ברשת לפניה (מלאי הפתיחה). המסד כותב לכל שורה את הבסיס:
+ *   - snapshot_before: תמונת מלאי מלפני התעודה הראשונה של הפריט. המצב הרגיל.
+ *   - back_calculated: אין תמונה מלפני; מלאי הפתיחה חושב לאחור מתמונה מאוחרת יותר. המספר
+ *     משמש כרגיל, והמסך מציין שהוא חישוב.
+ *   - unknown: אין בסיס. המסד כותב "נמכר 0" ומשאיר את כל הכמות פתוחה. זו לא מדידה, ולכן
+ *     מכירות לעולם לא פוטרות שורה כזו מהתראה: היא מתריעה לפני סוף החלון כמו שורה שלא
+ *     נמכרה, והמסך כותב שאחוז המכירה אינו אמין במקום להציג מספר.
  */
-import type { DecisionAction, DecisionExecution, ReceiptAlertRow } from "../types";
+import type { DecisionAction, DecisionExecution, OpeningStockBasis, ReceiptAlertRow } from "../types";
 
 /** ברירת המחדל, לפי החלטת הבעלים מ-9/12/2026: מתריעים רק כשנמכר פחות מחצי מהכמות שנכנסה. */
 export const DEFAULT_MIN_SOLD_PCT = 50;
@@ -63,6 +72,8 @@ export type ReceiptLine = {
   qtySold: number;
   qtyRemaining: number;
   remainingValue: number;
+  /** על מה נשען qtySold. ב-unknown הוא 0 ואינו מדידה. */
+  openingStockBasis: OpeningStockBasis;
   asOfDate: string;
   deadlineOverridden: boolean;
   returnDeadline: string | null;
@@ -88,7 +99,14 @@ export type ReceiptLine = {
 /** העובדות שהמצב נקבע לפיהן. */
 export type LineFacts = Pick<
   ReceiptLine,
-  "qtyReceived" | "qtySold" | "qtyRemaining" | "returnDeadline" | "alertFrom" | "daysLeft" | "aboveCostThreshold"
+  | "qtyReceived"
+  | "qtySold"
+  | "qtyRemaining"
+  | "openingStockBasis"
+  | "returnDeadline"
+  | "alertFrom"
+  | "daysLeft"
+  | "aboveCostThreshold"
 > & { decision: { execution: DecisionExecution } | null };
 
 const DAY_MS = 86_400_000;
@@ -107,14 +125,35 @@ export function soldFraction(line: Pick<LineFacts, "qtyReceived" | "qtySold">): 
   return Math.min(1, Math.max(0, line.qtySold / line.qtyReceived));
 }
 
+/** האם אפשר להציג ולהשתמש במספר "נמכר" של השורה. לא, כשאין בסיס למלאי הפתיחה. */
+export function isSoldReliable(line: Pick<LineFacts, "openingStockBasis">): boolean {
+  return line.openingStockBasis !== "unknown";
+}
+
+/** ערך לא מוכר מהמסד נחשב unknown: עדיף התראה מיותרת על התראה שהתפספסה. */
+export function toOpeningStockBasis(value: unknown): OpeningStockBasis {
+  return value === "snapshot_before" || value === "back_calculated" ? value : "unknown";
+}
+
+/**
+ * ההערה שמופיעה ליד הכמויות, בעברית פשוטה. null כשאין מה להעיר (תמונת מלאי מלפני הקליטה).
+ */
+export function soldBasisNote(basis: OpeningStockBasis): string | null {
+  if (basis === "back_calculated") return "הערכה: המלאי שהיה לפני הקליטה חושב לאחור";
+  if (basis === "unknown") return "אחוז המכירה לא אמין: אין תמונת מלאי אמינה מלפני הקליטה";
+  return null;
+}
+
 /**
  * האם המכירות פוטרות את השורה מהתראה.
  * פטורה כשלא נשאר כלום, או כשאחוז המכירה הגיע לסף. בסף 100 רק "לא נשאר כלום" פוטר.
+ * שורה שאין בסיס למספר "נמכר" שלה אינה פטורה לעולם.
  */
 export function isExemptBySales(
-  line: Pick<LineFacts, "qtyReceived" | "qtySold" | "qtyRemaining">,
+  line: Pick<LineFacts, "qtyReceived" | "qtySold" | "qtyRemaining" | "openingStockBasis">,
   minSoldPct: number,
 ): boolean {
+  if (!isSoldReliable(line)) return false;
   if (!(line.qtyRemaining > 0)) return true;
   const fraction = soldFraction(line);
   if (fraction === null) return true;
@@ -171,6 +210,7 @@ export function toReceiptLine(row: ReceiptAlertRow, settings: { minSoldPct: numb
     qtySold: Number(row.qty_sold),
     qtyRemaining: Number(row.qty_remaining),
     remainingValue: Number(row.remaining_value),
+    openingStockBasis: toOpeningStockBasis(row.opening_stock_basis),
     asOfDate: row.as_of_date,
     deadlineOverridden: row.deadline_overridden,
     returnDeadline: row.return_deadline,

@@ -35,9 +35,11 @@ export function StuckView({ data, basePath = "/procurement" }: { data: StuckData
           <bdi className="num text-ink">{formatShekel(totals.notMovingValue ?? 0)}</bdi> במלאי שלא זז, ו-
           <bdi className="num text-ink">{formatShekel(totals.overstockValue ?? 0)}</bdi> בעודפים. {itemsText(totals.items)}.
         </p>
+        <p className="text-sm text-ink-muted">הסכום מחושב לפי מחיר הקנייה האחרון של כל פריט.</p>
         {totals.itemsWithoutCost > 0 ? (
           <p className="text-sm text-ink-muted">
-            {forItemsText(totals.itemsWithoutCost)} אין מחיר, ולכן הסכום לא כולל {totals.itemsWithoutCost === 1 ? "אותו" : "אותם"}. בלי מחיר: בסוף הרשימה.
+            {forItemsText(totals.itemsWithoutCost)} (<span className="num">{formatNumber(totals.unitsWithoutCost)}</span> יחידות) אין מחיר קנייה, ולכן הסכום לא
+            כולל {totals.itemsWithoutCost === 1 ? "אותו" : "אותם"}. בלי מחיר: בסוף הרשימה.
           </p>
         ) : null}
       </header>

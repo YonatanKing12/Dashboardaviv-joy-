@@ -5,7 +5,7 @@ import { ChevronDownIcon, ReceiptsIcon } from "@/ui/icons";
 import { receiptStatusText, type ReceiptGroup } from "../domain/receipt-groups";
 import { STATUS_LABELS, STATUS_TONES } from "../domain/receipt-status";
 import { DeadlineEditor, type DeadlineAction } from "./deadline-editor";
-import { formatQty } from "./qty";
+import { Quantities } from "./quantities";
 
 type Props = {
   groups: ReceiptGroup[];
@@ -95,11 +95,7 @@ export function ReceiptsList({ groups, offset, nextOffset, path, deadlineAction 
                     <li key={line.lineId} className="flex items-start justify-between gap-3">
                       <div className="flex min-w-0 flex-col">
                         <span className="text-sm text-ink [overflow-wrap:anywhere]">{line.productName}</span>
-                        <span className="text-sm text-ink-muted">
-                          נכנסו <span className="num">{formatQty(line.qtyReceived)}</span>, נמכרו{" "}
-                          <span className="num">{formatQty(line.qtySold)}</span>, נשארו{" "}
-                          <span className="num">{formatQty(line.qtyRemaining)}</span>
-                        </span>
+                        <Quantities line={line} />
                       </div>
                       <span className="shrink-0 text-sm text-ink-muted">{STATUS_LABELS[line.status]}</span>
                     </li>

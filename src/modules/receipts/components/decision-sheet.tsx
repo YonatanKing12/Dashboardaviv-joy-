@@ -13,7 +13,7 @@ import {
   allowedActions,
   type TransferTarget,
 } from "../domain/decision";
-import { daysLeftText, type ReceiptLine } from "../domain/receipt-status";
+import { daysLeftText, isSoldReliable, type ReceiptLine } from "../domain/receipt-status";
 import type { DecisionAction } from "../types";
 import type { DecideAction } from "./line-board";
 import { formatQty } from "./qty";
@@ -122,7 +122,9 @@ export function DecisionSheet({ line, targets, decideAction, onClose, onDecided 
       title={line?.productName ?? ""}
       description={
         line
-          ? `נשארו ${formatQty(line.qtyRemaining)} מתוך ${formatQty(line.qtyReceived)}, ${formatShekel(line.remainingValue)}. ${daysLeftText(line.daysLeft)}.`
+          ? isSoldReliable(line)
+            ? `נשארו ${formatQty(line.qtyRemaining)} מתוך ${formatQty(line.qtyReceived)}, ${formatShekel(line.remainingValue)}. ${daysLeftText(line.daysLeft)}.`
+            : `נכנסו ${formatQty(line.qtyReceived)}, ולא ידוע כמה מהן נמכרו. לכל היותר ${formatShekel(line.remainingValue)}. ${daysLeftText(line.daysLeft)}.`
           : undefined
       }
       footer={

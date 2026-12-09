@@ -152,6 +152,7 @@ describe("buildStuckList", () => {
       notMovingValue: 500,
       overstockValue: 14000,
       itemsWithoutCost: 1,
+      unitsWithoutCost: 3,
     });
     expect(stuckTotals([]).value).toBeNull();
   });

@@ -5,10 +5,10 @@ import { cx } from "@/lib/cx";
 import { formatDate, formatShekel } from "@/lib/format";
 import { Button } from "@/ui";
 import type { DecisionInput, TransferTarget } from "../domain/decision";
-import { daysLeftText, urgencyTone, type ReceiptLine } from "../domain/receipt-status";
+import { daysLeftText, isSoldReliable, urgencyTone, type ReceiptLine } from "../domain/receipt-status";
 import type { ActionResult } from "../types";
 import { DecisionSheet } from "./decision-sheet";
-import { formatQty } from "./qty";
+import { Quantities } from "./quantities";
 
 export type DecideAction = (input: DecisionInput & { lineId: number }) => Promise<ActionResult>;
 
@@ -52,16 +52,6 @@ function Countdown({ daysLeft }: { daysLeft: number | null }) {
   );
 }
 
-function Quantities({ line }: { line: ReceiptLine }) {
-  return (
-    <p className="text-sm text-ink-muted">
-      נכנסו <span className="num text-ink">{formatQty(line.qtyReceived)}</span>, נמכרו{" "}
-      <span className="num text-ink">{formatQty(line.qtySold)}</span>, נשארו{" "}
-      <span className="num font-medium text-ink">{formatQty(line.qtyRemaining)}</span>
-    </p>
-  );
-}
-
 /** רשימת שורות שאפשר להחליט עליהן. לחיצה על "להחליט" פותחת את גיליון הבחירה. */
 export function LineBoard({ lines, transferTargets, decideAction, variant, initialCount }: Props) {
   const [activeId, setActiveId] = useState<number | null>(null);
@@ -97,7 +87,7 @@ export function LineBoard({ lines, transferTargets, decideAction, variant, initi
                   </>
                 ) : null}
               </p>
-              <Quantities line={line} />
+              <Quantities line={line} emphasis="strong" />
               {variant === "stuck" ? <p className="text-sm text-ink-muted">{daysLeftText(line.daysLeft)}</p> : null}
             </div>
             <div className="col-span-2 flex items-center justify-between gap-4 md:contents">
@@ -105,7 +95,7 @@ export function LineBoard({ lines, transferTargets, decideAction, variant, initi
                 <span className={cx("num font-medium text-ink", variant === "urgent" ? "text-xl" : "text-base")}>
                   <bdi>{formatShekel(line.remainingValue)}</bdi>
                 </span>
-                <span className="text-xs text-ink-muted">תקועים</span>
+                <span className="text-xs text-ink-muted">{isSoldReliable(line) ? "תקועים" : "לכל היותר"}</span>
               </p>
               <Button
                 variant={variant === "urgent" ? "primary" : "secondary"}

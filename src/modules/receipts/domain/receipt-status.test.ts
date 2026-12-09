@@ -5,12 +5,15 @@ import {
   daysBetween,
   daysLeftText,
   isExemptBySales,
+  isSoldReliable,
   lineStatus,
   linesCountText,
+  soldBasisNote,
   soldFraction,
   sortByUrgency,
   sortStuck,
   summarizeToday,
+  toOpeningStockBasis,
   toReceiptLine,
   urgencyTone,
   type LineFacts,
@@ -22,6 +25,7 @@ function facts(over: Partial<LineFacts> = {}): LineFacts {
     qtyReceived: 4,
     qtySold: 1,
     qtyRemaining: 3,
+    openingStockBasis: "snapshot_before",
     returnDeadline: "2026-12-11",
     alertFrom: "2026-12-08",
     daysLeft: 2,
@@ -112,8 +116,9 @@ describe("isExemptBySales, soldFraction", () => {
     expect(soldFraction({ qtyReceived: 0, qtySold: 0 })).toBeNull();
   });
   it("סף 0 פוטר הכול; שורה בלי כמות פטורה", () => {
-    expect(isExemptBySales({ qtyReceived: 4, qtySold: 0, qtyRemaining: 4 }, 0)).toBe(true);
-    expect(isExemptBySales({ qtyReceived: 0, qtySold: 0, qtyRemaining: 0 }, 100)).toBe(true);
+    const basis = { openingStockBasis: "snapshot_before" } as const;
+    expect(isExemptBySales({ qtyReceived: 4, qtySold: 0, qtyRemaining: 4, ...basis }, 0)).toBe(true);
+    expect(isExemptBySales({ qtyReceived: 0, qtySold: 0, qtyRemaining: 0, ...basis }, 100)).toBe(true);
   });
 });
 
@@ -216,12 +221,29 @@ describe("toReceiptLine", () => {
     decision_note: null,
     decision_qty: null,
     decision_discount_pct: null,
+    opening_stock_basis: "snapshot_before",
   };
 
   it("ממפה שורה מהמסד וקובע מצב", () => {
     const line = toReceiptLine(row, ALL);
-    expect(line).toMatchObject({ lineId: 7, receiptId: 3, productName: "רמקול לדוגמה", remainingValue: 5400, decision: null });
+    expect(line).toMatchObject({
+      lineId: 7,
+      receiptId: 3,
+      productName: "רמקול לדוגמה",
+      remainingValue: 5400,
+      openingStockBasis: "snapshot_before",
+      decision: null,
+    });
     expect(line.status).toBe("needs_decision");
+  });
+  it("הבסיס של \"נמכר\" עובר מהמסד; שורה בלי בסיס מתריעה גם כשהמספרים נראים טובים", () => {
+    expect(toReceiptLine({ ...row, opening_stock_basis: "back_calculated" }, ALL).openingStockBasis).toBe("back_calculated");
+    const unknown = toReceiptLine({ ...row, qty_sold: 4, qty_remaining: 0, opening_stock_basis: "unknown" }, { minSoldPct: 50 });
+    expect(unknown.openingStockBasis).toBe("unknown");
+    expect(unknown.status).toBe("needs_decision");
+    // מסד שעוד לא קיבל את ההגירה מחזיר שורה בלי העמודה: לא מנחשים שהמספר אמין.
+    const missing = toReceiptLine({ ...row, opening_stock_basis: null }, ALL);
+    expect(missing.openingStockBasis).toBe("unknown");
   });
   it("מספרים שחזרו כמחרוזת הופכים למספרים", () => {
     const line = toReceiptLine({ ...row, remaining_value: "5400.00" as unknown as number }, ALL);
@@ -261,5 +283,52 @@ describe("toReceiptLine", () => {
       ALL,
     );
     expect(line.decision).toMatchObject({ targetStoreId: 4, discountPct: null, note: null });
+  });
+});
+
+describe("על מה נשען \"נמכר\" (opening_stock_basis)", () => {
+  const HALF = { minSoldPct: 50 };
+
+  it("תמונה מלפני וחישוב לאחור: המספר משמש כרגיל", () => {
+    const sold = { qtySold: 3, qtyRemaining: 1 };
+    expect(lineStatus(facts({ ...sold, openingStockBasis: "snapshot_before" }), HALF)).toBe("exempt_sold");
+    expect(lineStatus(facts({ ...sold, openingStockBasis: "back_calculated" }), HALF)).toBe("exempt_sold");
+    expect(isSoldReliable({ openingStockBasis: "back_calculated" })).toBe(true);
+  });
+
+  it("בלי בסיס: מכירות לא פוטרות, והשורה מתריעה לפני סוף החלון", () => {
+    // כך המסד כותב שורה כזו: נמכר 0, נשאר הכול.
+    const unknown = facts({ qtySold: 0, qtyRemaining: 4, openingStockBasis: "unknown" });
+    expect(isSoldReliable(unknown)).toBe(false);
+    expect(lineStatus({ ...unknown, daysLeft: 9 }, HALF)).toBe("watching");
+    expect(lineStatus({ ...unknown, daysLeft: 3 }, HALF)).toBe("needs_decision");
+    expect(lineStatus({ ...unknown, daysLeft: -1 }, HALF)).toBe("window_closed");
+  });
+
+  it("בלי בסיס, גם מספרים שנראים כמו \"נמכר הכול\" לא פוטרים", () => {
+    const looksSold = facts({ qtySold: 4, qtyRemaining: 0, openingStockBasis: "unknown" });
+    expect(isExemptBySales(looksSold, 50)).toBe(false);
+    expect(lineStatus(looksSold, HALF)).toBe("needs_decision");
+  });
+
+  it("סף העלות והחלטה קיימת עדיין קודמים", () => {
+    const unknown = facts({ qtySold: 0, qtyRemaining: 4, openingStockBasis: "unknown" });
+    expect(lineStatus({ ...unknown, aboveCostThreshold: false }, HALF)).toBe("exempt_cost");
+    expect(lineStatus({ ...unknown, decision: { execution: "done" } }, HALF)).toBe("closed");
+  });
+
+  it("ערך לא מוכר או חסר מהמסד נחשב unknown", () => {
+    expect(toOpeningStockBasis("snapshot_before")).toBe("snapshot_before");
+    expect(toOpeningStockBasis("back_calculated")).toBe("back_calculated");
+    expect(toOpeningStockBasis("unknown")).toBe("unknown");
+    expect(toOpeningStockBasis(null)).toBe("unknown");
+    expect(toOpeningStockBasis(undefined)).toBe("unknown");
+    expect(toOpeningStockBasis("something_new")).toBe("unknown");
+  });
+
+  it("ההערה שליד הכמויות: אין הערה במצב הרגיל, ויש בשני האחרים", () => {
+    expect(soldBasisNote("snapshot_before")).toBeNull();
+    expect(soldBasisNote("back_calculated")).toBe("הערכה: המלאי שהיה לפני הקליטה חושב לאחור");
+    expect(soldBasisNote("unknown")).toBe("אחוז המכירה לא אמין: אין תמונת מלאי אמינה מלפני הקליטה");
   });
 });

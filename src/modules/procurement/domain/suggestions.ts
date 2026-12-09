@@ -260,6 +260,8 @@ export type StuckTotals = {
   notMovingValue: number | null;
   overstockValue: number | null;
   itemsWithoutCost: number;
+  /** כמה יחידות תקועות שייכות לפריטים בלי מחיר, ולכן אינן בסכום. */
+  unitsWithoutCost: number;
 };
 
 export function stuckTotals(lines: readonly StuckLine[]): StuckTotals {
@@ -273,6 +275,7 @@ export function stuckTotals(lines: readonly StuckLine[]): StuckTotals {
     notMovingValue: sum(lines.filter((line) => line.kind === "not_moving")),
     overstockValue: sum(lines.filter((line) => line.kind === "overstock")),
     itemsWithoutCost: lines.filter((line) => line.stuckValue === null).length,
+    unitsWithoutCost: lines.filter((line) => line.stuckValue === null).reduce((total, line) => total + line.stuckQty, 0),
   };
 }
 

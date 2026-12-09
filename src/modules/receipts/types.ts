@@ -1,6 +1,7 @@
 /**
  * טיפוסי השורות של מודול קליטות, כתובים ידנית מול קובצי ההגירה:
  *   app.receipt_alerts      supabase/migrations/20261209000019_warehouse_receipts_procurement.sql
+ *                           (opening_stock_basis: 20261209000037_receipt_opening_basis.sql)
  *   app.receipt_decisions   supabase/migrations/20261209000012_app_receipts.sql (discount_pct: 0019)
  *   app.receipt_overrides   supabase/migrations/20261209000012_app_receipts.sql
  *   app.settings            supabase/migrations/20261209000007_app_settings.sql
@@ -10,6 +11,8 @@
 
 export type DecisionAction = "return_to_supplier" | "discount" | "transfer" | "keep";
 export type DecisionExecution = "pending" | "done" | "canceled";
+/** על מה נשען מלאי הפתיחה שממנו נגזר "נמכר" (mart.receipt_line_status, הגירה 0037). */
+export type OpeningStockBasis = "snapshot_before" | "back_calculated" | "unknown";
 
 /** שורה מ-app.receipt_alerts. עמודות שתלויות בהגדרה יוצאות NULL כשההגדרה חסרה. */
 export type ReceiptAlertRow = {
@@ -45,6 +48,8 @@ export type ReceiptAlertRow = {
   decision_note: string | null;
   decision_qty: number | null;
   decision_discount_pct: number | null;
+  /** הערך כפי שהגיע מהמסד; הממפה מתרגם ערך לא מוכר ל-unknown. */
+  opening_stock_basis: OpeningStockBasis | string | null;
 };
 
 export const RECEIPT_ALERT_COLUMNS =
@@ -52,7 +57,7 @@ export const RECEIPT_ALERT_COLUMNS =
   "product_id, product_name, item_code, received_on, unit_cost, qty_received, qty_sold, qty_remaining, " +
   "remaining_value, last_sale_date, as_of_date, deadline_overridden, return_deadline, alert_from, days_left, " +
   "above_cost_threshold, decision_id, decision_action, decision_execution, decision_by, decision_at, " +
-  "decision_target_store_id, decision_note, decision_qty, decision_discount_pct";
+  "decision_target_store_id, decision_note, decision_qty, decision_discount_pct, opening_stock_basis";
 
 export type SettingRow = {
   key: string;

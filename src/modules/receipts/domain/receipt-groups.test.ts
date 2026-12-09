@@ -20,6 +20,7 @@ function line(receiptId: number, status: LineStatus, remainingValue = 1000): Rec
     qtySold: 0,
     qtyRemaining: 1,
     remainingValue,
+    openingStockBasis: "snapshot_before",
     asOfDate: "2026-12-08",
     deadlineOverridden: false,
     returnDeadline: "2026-12-15",
