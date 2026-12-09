@@ -1,0 +1,17 @@
+# Legacy mapping lists weaknesses of the live system. Keep it out of git while this repo is public.
+docs/legacy-mapping/
+
+node_modules/
+.next/
+out/
+coverage/
+next-env.d.ts
+*.tsbuildinfo
+.vercel/
+.DS_Store
+
+# Environment: only the name-only example and the dummy test values are tracked.
+.env
+.env.*
+!.env.example
+!.env.test

@@ -1,0 +1,43 @@
+/**
+ * הגופנים מאוחסנים בריפו (src/app/fonts) ונטענים דרך next/font/local:
+ * הבנייה לא תלויה ברשת, והדפדפן לא פונה לשרת חיצוני.
+ * שניהם ברישיון SIL Open Font License; קובצי הרישיון נמצאים לצד הגופנים.
+ *
+ * Heebo מחולק לשני קבצים (עברית, לטינית) עם unicode-range,
+ * כך שהדפדפן מוריד רק את מה שהעמוד צריך.
+ */
+import localFont from "next/font/local";
+
+export const heeboHebrew = localFont({
+  src: "./fonts/heebo-hebrew-wght-normal.woff2",
+  variable: "--font-heebo-hebrew",
+  weight: "100 900",
+  display: "swap",
+  declarations: [
+    { prop: "unicode-range", value: "U+0307-0308,U+0590-05FF,U+200C-2010,U+20AA,U+25CC,U+FB1D-FB4F" },
+  ],
+});
+
+export const heeboLatin = localFont({
+  src: "./fonts/heebo-latin-wght-normal.woff2",
+  variable: "--font-heebo-latin",
+  weight: "100 900",
+  display: "swap",
+  declarations: [
+    {
+      prop: "unicode-range",
+      value:
+        "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD",
+    },
+  ],
+});
+
+/** למספרים ולסכומים בלבד (מחלקת num). */
+export const jetbrainsMono = localFont({
+  src: "./fonts/jetbrains-mono-latin-wght-normal.woff2",
+  variable: "--font-jetbrains-mono",
+  weight: "100 800",
+  display: "swap",
+});
+
+export const fontVariables = `${heeboHebrew.variable} ${heeboLatin.variable} ${jetbrainsMono.variable}`;
