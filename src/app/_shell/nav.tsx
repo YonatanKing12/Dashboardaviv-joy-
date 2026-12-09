@@ -12,9 +12,6 @@ import { BrandMark } from "./brand";
 /** פריט ניווט. הרשימה מגיעה מהשרת, מ-modulesFor(role): רק מה שהתפקיד רשאי לראות. */
 export type NavItem = { key: ModuleKey; path: string; label: string };
 
-/** בטלפון: עד חמישה יעדים. כשיש יותר, ארבעה ועוד "עוד". */
-const MAX_BOTTOM_ITEMS = 5;
-
 function useActiveKey(pathOverride?: string): ModuleKey | null {
   const pathname = usePathname();
   return moduleForPath(pathOverride ?? pathname)?.key ?? null;
@@ -59,16 +56,22 @@ export function SideRail({ items, pathOverride }: NavProps) {
   );
 }
 
-export function BottomNav({ items, pathOverride }: NavProps) {
+type BottomNavProps = {
+  /** היעדים הגלויים, בסדר שבו הם מוצגים. מגיעים מ-phoneNavFor(role). */
+  visible: NavItem[];
+  /** מה שלא נכנס: נפתח מכפתור "עוד". */
+  more: NavItem[];
+  pathOverride?: string;
+};
+
+export function BottomNav({ visible, more: rest, pathOverride }: BottomNavProps) {
   const activeKey = useActiveKey(pathOverride);
   const [moreOpen, setMoreOpen] = useState(false);
 
   // יעד אחד בלבד (סוכן בפורטל): אין בין מה לנווט.
-  if (items.length <= 1) return null;
+  if (visible.length + rest.length <= 1) return null;
 
-  const overflow = items.length > MAX_BOTTOM_ITEMS;
-  const visible = overflow ? items.slice(0, MAX_BOTTOM_ITEMS - 1) : items;
-  const rest = overflow ? items.slice(MAX_BOTTOM_ITEMS - 1) : [];
+  const overflow = rest.length > 0;
   const activeInRest = rest.some((item) => item.key === activeKey);
 
   const itemClass = (active: boolean) =>

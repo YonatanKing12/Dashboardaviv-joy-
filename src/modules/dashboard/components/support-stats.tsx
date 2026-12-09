@@ -3,7 +3,7 @@ import { cx } from "@/lib/cx";
 import { formatNumber, formatPercent, formatShekel } from "@/lib/format";
 import type { CompassView } from "../domain/compass";
 import { dayOfMonth, monthName, weekdayLabel } from "../domain/dates";
-import { Num } from "./num";
+import { Num } from "@/ui";
 
 type Tone = "default" | "positive" | "danger" | "missing";
 

@@ -3,11 +3,10 @@
 import { useRef, useState, useTransition } from "react";
 import { formatDate, formatNumber, formatShekel } from "@/lib/format";
 import { readFileAsText } from "@/lib/upload";
-import { Button, Stat, StatGroup, Tabs } from "@/ui";
+import { Button, Money, Notice, Stat, StatGroup, Tabs } from "@/ui";
 import { convertXlsxFile, runReconciliation } from "../actions";
 import type { ReconPair, ReconRow } from "../domain/reconcile";
 import type { ReconciliationView } from "../types";
-import { Money, Notice } from "./parts";
 
 const SHOWN = 200;
 

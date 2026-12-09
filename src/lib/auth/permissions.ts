@@ -25,20 +25,28 @@ export type ModuleDef = {
   path: string;
   label: string;
   roles: readonly Role[];
+  /**
+   * המקום בניווט התחתון בטלפון: מספר נמוך מוצג קודם. בטלפון יש מקום לחמישה יעדים,
+   * ומי שרואה יותר מקבל את ארבעת הראשונים לפי הדירוג הזה ואת השאר מאחורי "עוד".
+   */
+  phoneRank: number;
 };
 
-/** הסדר כאן הוא סדר הניווט. */
+/** הסדר כאן הוא סדר הניווט בסרגל הצד במחשב. הסדר בטלפון נקבע ב-phoneRank. */
 export const MODULES: readonly ModuleDef[] = [
-  { key: "dashboard", path: "/", label: "מצפן", roles: ["owner", "manager"] },
-  { key: "warehouse", path: "/warehouse", label: "מחסנים", roles: ["owner", "manager", "buyer"] },
-  { key: "procurement", path: "/procurement", label: "רכש", roles: ["owner", "buyer"] },
-  { key: "finance", path: "/finance", label: "כספים", roles: ["owner"] },
-  { key: "payroll", path: "/payroll", label: "שכר", roles: ["owner", "manager"] },
-  { key: "cellcom", path: "/cellcom", label: "סלקום", roles: ["owner", "manager"] },
-  { key: "receipts", path: "/receipts", label: "קליטות", roles: ["owner", "buyer"] },
-  { key: "settings", path: "/settings", label: "הגדרות", roles: ["owner"] },
-  { key: "portal", path: "/portal", label: "האזור שלי", roles: ["agent"] },
+  { key: "dashboard", path: "/", label: "מצפן", roles: ["owner", "manager"], phoneRank: 1 },
+  { key: "warehouse", path: "/warehouse", label: "מחסנים", roles: ["owner", "manager", "buyer"], phoneRank: 6 },
+  { key: "procurement", path: "/procurement", label: "רכש", roles: ["owner", "buyer"], phoneRank: 5 },
+  { key: "finance", path: "/finance", label: "כספים", roles: ["owner"], phoneRank: 3 },
+  { key: "payroll", path: "/payroll", label: "שכר", roles: ["owner", "manager"], phoneRank: 4 },
+  { key: "cellcom", path: "/cellcom", label: "סלקום", roles: ["owner", "manager"], phoneRank: 7 },
+  { key: "receipts", path: "/receipts", label: "קליטות", roles: ["owner", "buyer"], phoneRank: 2 },
+  { key: "settings", path: "/settings", label: "הגדרות", roles: ["owner"], phoneRank: 8 },
+  { key: "portal", path: "/portal", label: "האזור שלי", roles: ["agent"], phoneRank: 9 },
 ];
+
+/** כמה יעדים נכנסים בניווט התחתון בטלפון (ARCHITECTURE סעיף 9). */
+export const PHONE_NAV_SLOTS = 5;
 
 export function getModule(key: ModuleKey): ModuleDef {
   const found = MODULES.find((m) => m.key === key);
@@ -57,6 +65,18 @@ export function canAccess(role: Role, key: ModuleKey): boolean {
 /** המודולים שהתפקיד רשאי לראות, בסדר הניווט. מזה נבנה התפריט. */
 export function modulesFor(role: Role): ModuleDef[] {
   return MODULES.filter((m) => m.roles.includes(role));
+}
+
+/**
+ * הניווט התחתון בטלפון לתפקיד: היעדים הגלויים, לפי phoneRank, ומה שנשאר מאחורי "עוד".
+ * כשהכול נכנס אין "עוד". כשלא, המקום האחרון שמור לכפתור "עוד", והשאר בסדר הניווט הרגיל.
+ */
+export function phoneNavFor(role: Role): { visible: ModuleDef[]; more: ModuleDef[] } {
+  const all = modulesFor(role);
+  const ranked = [...all].sort((a, b) => a.phoneRank - b.phoneRank);
+  if (ranked.length <= PHONE_NAV_SLOTS) return { visible: ranked, more: [] };
+  const visible = ranked.slice(0, PHONE_NAV_SLOTS - 1);
+  return { visible, more: all.filter((m) => !visible.includes(m)) };
 }
 
 /** המסך שאליו התפקיד מגיע אחרי כניסה. */

@@ -2,12 +2,12 @@
 
 import { useState } from "react";
 import { formatPercent, formatShekel } from "@/lib/format";
-import { Badge, Button, Dialog, Field, Input, Select } from "@/ui";
+import { Badge, Button, Dialog, Field, Input, Notice, Select } from "@/ui";
 import { deleteRule, saveRates, saveRule } from "../actions";
 import type { PayScope } from "../domain/payroll";
 import type { CategoryView, RatesView, RuleView, StoreView } from "../types";
 import { formatMetric } from "./display";
-import { useAction } from "./use-action";
+import { useAction } from "@/lib/use-action";
 
 type Draft = {
   ruleId: number | null;
@@ -156,7 +156,7 @@ export function RulesEditor({
             .filter((t) => t.threshold !== "" || t.payout !== "")
             .map((t) => ({ threshold: Number(t.threshold), payout: percent ? fromPercentText(t.payout) : Number(t.payout) })),
         }),
-      close,
+      { onDone: close },
     );
   }
 
@@ -220,7 +220,7 @@ export function RulesEditor({
         footer={
           <>
             {draft?.ruleId ? (
-              <Button variant="ghost" loading={remove.pending} onClick={() => remove.run(() => deleteRule({ ruleId: draft.ruleId }), close)}>
+              <Button variant="ghost" loading={remove.pending} onClick={() => remove.run(() => deleteRule({ ruleId: draft.ruleId }), { onDone: close })}>
                 מחיקת הכלל
               </Button>
             ) : null}
@@ -294,9 +294,9 @@ export function RulesEditor({
             </Field>
 
             {save.error || remove.error ? (
-              <p role="alert" className="rounded-md bg-danger-soft px-3.5 py-2.5 text-sm text-danger">
+              <Notice tone="danger" role="alert">
                 {save.error ?? remove.error}
-              </p>
+              </Notice>
             ) : null}
           </div>
         ) : null}

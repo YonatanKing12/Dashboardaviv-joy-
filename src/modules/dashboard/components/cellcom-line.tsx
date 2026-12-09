@@ -1,6 +1,6 @@
 import { formatNumber, formatShekel } from "@/lib/format";
 import type { CellcomSummary } from "../domain/compass";
-import { Num } from "./num";
+import { Num } from "@/ui";
 
 /**
  * מכירות סלקום. הן לא עוברות בקופה ולכן לא נמצאות במספר הראשי ולא בצפי;

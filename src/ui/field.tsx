@@ -1,4 +1,11 @@
-import { cloneElement, useId, type InputHTMLAttributes, type ReactElement, type SelectHTMLAttributes } from "react";
+import {
+  cloneElement,
+  useId,
+  type InputHTMLAttributes,
+  type ReactElement,
+  type SelectHTMLAttributes,
+  type TextareaHTMLAttributes,
+} from "react";
 import { cx } from "@/lib/cx";
 
 const CONTROL =
@@ -22,6 +29,14 @@ export function Input({ numeric = false, className, dir, inputMode, ...rest }: I
       {...rest}
     />
   );
+}
+
+/**
+ * שדה טקסט של כמה שורות: הערה, או טבלה שמדביקים מגיליון. אותו מראה כמו Input.
+ * הכיוון נקבע לפי התוכן, כך שטקסט באנגלית או מספרים מתיישרים נכון.
+ */
+export function Textarea({ className, rows = 3, dir = "auto", ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return <textarea rows={rows} dir={dir} className={cx(CONTROL, "py-2.5", className)} {...rest} />;
 }
 
 type SelectProps = SelectHTMLAttributes<HTMLSelectElement>;
@@ -61,7 +76,7 @@ type FieldProps = {
   hint?: string;
   /** הודעת שגיאה. כשיש, השדה מסומן כלא תקין והיא מוקראת לקורא מסך. */
   error?: string | null;
-  /** שדה אחד: Input, Select או textarea. Field מחבר אליו את התווית וההודעות. */
+  /** שדה אחד: Input, Select או Textarea. Field מחבר אליו את התווית וההודעות. */
   children: ReactElement<ControlProps>;
   className?: string;
 };

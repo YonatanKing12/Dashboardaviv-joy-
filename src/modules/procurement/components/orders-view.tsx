@@ -1,10 +1,9 @@
 import Link from "next/link";
 import { formatDate, formatNumber, formatShekel } from "@/lib/format";
-import { Badge, ButtonLink, EmptyState } from "@/ui";
+import { Badge, ButtonLink, EmptyState, Pager } from "@/ui";
 import { ProcurementIcon } from "@/ui/icons";
 import type { OrdersData } from "../types";
 import { STATUS_LABELS, STATUS_TONES } from "./explain";
-import { Pager } from "./pager";
 
 /** הזמנות שמורות, החדשות קודם. */
 export function OrdersView({ data, basePath = "/procurement" }: { data: OrdersData; basePath?: string }) {
@@ -44,7 +43,7 @@ export function OrdersView({ data, basePath = "/procurement" }: { data: OrdersDa
           </li>
         ))}
       </ul>
-      <Pager page={data.page} pages={data.pages} hrefFor={(page) => `${basePath}/orders?page=${page}`} />
+      <Pager page={data.page} pageCount={data.pages} hrefFor={(page) => `${basePath}/orders?page=${page}`} />
     </>
   );
 }

@@ -2,12 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Button, Dialog, Field, Input, Select } from "@/ui";
+import { Button, Dialog, Field, Input, Notice, Select } from "@/ui";
 import { activatePeriod, closePeriod, createPeriod, setDataDate } from "../actions";
 import { monthLabel } from "../domain/rules";
 import type { PeriodView } from "../types";
 import { STATUS_LABELS } from "./display";
-import { useAction } from "./use-action";
+import { useAction } from "@/lib/use-action";
 
 /** בורר תקופה: מחליף את הפרמטר ‎?period בכתובת, והמסך נטען מחדש בשרת. */
 export function PeriodPicker({ periods, currentId, basePath }: { periods: PeriodView[]; currentId: number | null; basePath: string }) {
@@ -55,7 +55,7 @@ export function DataDateForm({ period }: { period: PeriodView }) {
             variant="primary"
             loading={pending}
             disabled={date === ""}
-            onClick={() => run(() => setDataDate({ periodId: period.id, dataTo: date }), () => setOpen(false))}
+            onClick={() => run(() => setDataDate({ periodId: period.id, dataTo: date }), { onDone: () => setOpen(false) })}
           >
             שמירת התאריך
           </Button>
@@ -102,7 +102,7 @@ export function ClosePeriodButton({ period, blockedReason }: { period: PeriodVie
               variant="primary"
               loading={pending}
               disabled={blockedReason !== null}
-              onClick={() => run(() => closePeriod({ periodId: period.id }), () => setOpen(false))}
+              onClick={() => run(() => closePeriod({ periodId: period.id }), { onDone: () => setOpen(false) })}
             >
               סגירת התקופה
             </Button>
@@ -112,11 +112,11 @@ export function ClosePeriodButton({ period, blockedReason }: { period: PeriodVie
         <div className="flex flex-col gap-3 text-ink-muted">
           <p>הסכומים של כל העובדים יישמרו כמו שהם עכשיו. שינוי בכללים, ביעדים או בנתונים אחרי הסגירה לא ישנה אותם.</p>
           <p>אחרי הסגירה אי אפשר להוסיף התאמות או לתקן נתונים בתקופה הזאת.</p>
-          {blockedReason ? <p className="rounded-md bg-warning-soft px-3.5 py-2.5 text-sm text-warning">{blockedReason}</p> : null}
+          {blockedReason ? <Notice>{blockedReason}</Notice> : null}
           {error ? (
-            <p role="alert" className="rounded-md bg-danger-soft px-3.5 py-2.5 text-sm text-danger">
+            <Notice tone="danger" role="alert">
               {error}
-            </p>
+            </Notice>
           ) : null}
         </div>
       </Dialog>
@@ -164,7 +164,7 @@ export function NewPeriodForm({ suggestedMonth, canCopy }: { suggestedMonth: str
           <Button
             variant="primary"
             loading={pending}
-            onClick={() => run(() => createPeriod({ month, copyFromPrevious: copy }), () => setOpen(false))}
+            onClick={() => run(() => createPeriod({ month, copyFromPrevious: copy }), { onDone: () => setOpen(false) })}
           >
             פתיחת התקופה
           </Button>

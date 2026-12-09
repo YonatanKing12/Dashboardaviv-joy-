@@ -6,6 +6,8 @@ import {
   homePathFor,
   moduleForPath,
   modulesFor,
+  phoneNavFor,
+  PHONE_NAV_SLOTS,
   type ModuleKey,
 } from "./permissions";
 import { ROLES, requiresMfa, type Role } from "./roles";
@@ -51,6 +53,28 @@ describe("מפת ההרשאות", () => {
         expect(inNav.has(m.key)).toBe(canAccess(role, m.key));
         expect(canAccessPath(role, m.path)).toBe(canAccess(role, m.key));
       }
+    }
+  });
+
+  it("בטלפון, הבעלים רואה מצפן, קליטות, כספים ושכר, והשאר מאחורי עוד", () => {
+    const nav = phoneNavFor("owner");
+    expect(nav.visible.map((m) => m.key)).toEqual(["dashboard", "receipts", "finance", "payroll"]);
+    expect(nav.more.map((m) => m.key)).toEqual(["warehouse", "procurement", "cellcom", "settings"]);
+  });
+
+  it("בטלפון, רכש רואה קליטות, רכש ומחסנים, ומנהל סניף את ארבעת המסכים שלו, בלי עוד", () => {
+    expect(phoneNavFor("buyer")).toEqual({ visible: expect.any(Array), more: [] });
+    expect(phoneNavFor("buyer").visible.map((m) => m.key)).toEqual(["receipts", "procurement", "warehouse"]);
+    expect(phoneNavFor("manager").visible.map((m) => m.key)).toEqual(["dashboard", "payroll", "warehouse", "cellcom"]);
+    expect(phoneNavFor("manager").more).toEqual([]);
+  });
+
+  it("הניווט בטלפון הוא אותם מודולים של מפת ההרשאות, בלי כפילות ובלי חריגה מהמקום", () => {
+    expect(new Set(MODULES.map((m) => m.phoneRank)).size).toBe(MODULES.length);
+    for (const role of ROLES) {
+      const { visible, more } = phoneNavFor(role);
+      expect([...visible, ...more].map((m) => m.key).sort()).toEqual(keysFor(role).sort());
+      expect(visible.length + (more.length > 0 ? 1 : 0)).toBeLessThanOrEqual(PHONE_NAV_SLOTS);
     }
   });
 

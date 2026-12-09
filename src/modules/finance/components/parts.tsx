@@ -1,13 +1,8 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { cx } from "@/lib/cx";
-import { formatDate, formatNumber, formatShekel } from "@/lib/format";
-import { ButtonLink } from "@/ui";
-
-/** סכום בשקלים, בגופן המספרים, עם סדר נכון בתוך טקסט מימין לשמאל. */
-export function Money({ value, agorot = false, className }: { value: number | null; agorot?: boolean; className?: string }) {
-  return <bdi className={cx("num whitespace-nowrap", className)}>{formatShekel(value, { agorot })}</bdi>;
-}
+import { formatDate, formatNumber } from "@/lib/format";
+import { LinkTabs } from "@/ui";
 
 /** "שיק אחד" או "4 שיקים". */
 export function checksLabel(count: number): string {
@@ -41,21 +36,10 @@ const TABS: Array<{ id: FinanceTab; label: string; path: string }> = [
 /** הניווט הפנימי של כספים. שלושה מסכים, לא יותר. */
 export function FinanceNav({ base, current }: { base: string; current: FinanceTab }) {
   return (
-    <nav aria-label="מסכי כספים" className="-mb-2 flex gap-1 border-b border-line">
-      {TABS.map((tab) => (
-        <Link
-          key={tab.id}
-          href={`${base}${tab.path}`}
-          aria-current={tab.id === current ? "page" : undefined}
-          className={cx(
-            "-mb-px inline-flex min-h-touch items-center border-b-2 px-3 text-sm",
-            tab.id === current ? "border-ink font-bold text-ink" : "border-transparent font-medium text-ink-muted hover:text-ink",
-          )}
-        >
-          {tab.label}
-        </Link>
-      ))}
-    </nav>
+    <LinkTabs
+      label="מסכי כספים"
+      items={TABS.map((tab) => ({ href: `${base}${tab.path}`, label: tab.label, active: tab.id === current }))}
+    />
   );
 }
 
@@ -80,31 +64,6 @@ export function ViewLinks({ label, items }: { label: string; items: Array<{ href
   );
 }
 
-export function Pager({ page, pageCount, hrefFor }: { page: number; pageCount: number; hrefFor: (page: number) => string }) {
-  if (pageCount <= 1) return null;
-  return (
-    <nav aria-label="דפדוף" className="flex items-center justify-between gap-4 pt-2">
-      {page > 1 ? (
-        <ButtonLink href={hrefFor(page - 1)} size="sm">
-          הקודם
-        </ButtonLink>
-      ) : (
-        <span />
-      )}
-      <span className="text-sm text-ink-muted">
-        עמוד <span className="num">{page}</span> מתוך <span className="num">{pageCount}</span>
-      </span>
-      {page < pageCount ? (
-        <ButtonLink href={hrefFor(page + 1)} size="sm">
-          הבא
-        </ButtonLink>
-      ) : (
-        <span />
-      )}
-    </nav>
-  );
-}
-
 /** שורה ברשימה: כותרת ושורת משנה מימין, סכום משמאל. בלי מסגרת; קו דק בין שורות. */
 export function Row({ title, sub, end, className }: { title: ReactNode; sub?: ReactNode; end: ReactNode; className?: string }) {
   return (
@@ -114,22 +73,6 @@ export function Row({ title, sub, end, className }: { title: ReactNode; sub?: Re
         {sub ? <div className="mt-0.5 text-sm text-ink-muted">{sub}</div> : null}
       </div>
       <div className="shrink-0 text-end">{end}</div>
-    </div>
-  );
-}
-
-/** הודעה שקטה בתוך המסך: משהו שכדאי לדעת, לא שגיאה. */
-export function Notice({ tone = "warning", children }: { tone?: "warning" | "danger" | "neutral"; children: ReactNode }) {
-  return (
-    <div
-      className={cx(
-        "rounded-md px-4 py-3 text-sm",
-        tone === "warning" && "bg-warning-soft text-warning",
-        tone === "danger" && "bg-danger-soft text-danger",
-        tone === "neutral" && "bg-sunken text-ink-muted",
-      )}
-    >
-      {children}
     </div>
   );
 }

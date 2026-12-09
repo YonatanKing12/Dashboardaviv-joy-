@@ -169,7 +169,7 @@ export function UserStatus({ user, isSelf, action, backHref }: UserStatusProps) 
           : "משתמש מושבת לא יכול להיכנס ולא רואה שום נתון. אפשר להפעיל אותו מחדש בכל רגע."}
       </p>
       {isSelf ? null : (
-        <Button onClick={() => setOpen(true)} className="self-start text-danger">
+        <Button variant="danger-quiet" onClick={() => setOpen(true)} className="self-start">
           השבתת המשתמש
         </Button>
       )}

@@ -1,9 +1,8 @@
 import { cx } from "@/lib/cx";
 import { formatDate, formatDateTime } from "@/lib/format";
-import { Badge, Page, Section, Stat, StatGroup } from "@/ui";
+import { BackLink, Badge, Notice, Page, Section, Stat, StatGroup } from "@/ui";
 import { dataDomains, summarizeDataStatus } from "../domain/data-status";
 import type { DataStatusRow } from "../types";
-import { BackLink, Notice } from "./parts";
 
 const HEADLINE_TONES = {
   positive: "text-accent",

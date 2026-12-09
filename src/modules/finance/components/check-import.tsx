@@ -4,10 +4,9 @@ import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
 import { formatDate, formatNumber } from "@/lib/format";
 import { readFileAsText } from "@/lib/upload";
-import { Button, ButtonLink, useToast } from "@/ui";
+import { Button, ButtonLink, Money, Notice, useToast } from "@/ui";
 import { confirmCheckImport, convertXlsxFile, previewCheckImport } from "../actions";
 import type { CheckImportPreview, ImportPreviewRow } from "../types";
-import { Money, Notice } from "./parts";
 
 function Line({ label, count, amount, tone }: { label: string; count: number; amount?: number; tone?: "danger" }) {
   return (

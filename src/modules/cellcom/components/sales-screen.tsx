@@ -1,8 +1,8 @@
-import { Section } from "@/ui";
+import { formatNumber } from "@/lib/format";
+import { Notice, Num, Pager, Section } from "@/ui";
 import type { MonthSummary as Summary } from "../domain/commission";
 import type { CellcomSaleRow, Named } from "../types";
 import { MonthSummary } from "./month-summary";
-import { Pager } from "./pager";
 import { SalesFilter } from "./sales-filter";
 import { SalesList } from "./sales-list";
 
@@ -31,9 +31,9 @@ export function SalesScreen(props: Props) {
   return (
     <>
       {props.loadError ? (
-        <p role="alert" className="rounded-md bg-danger-soft px-4 py-3 text-sm font-medium text-danger">
+        <Notice tone="danger" role="alert">
           חלק מהנתונים לא נטענו, ולכן ייתכן שהמספרים כאן חלקיים. כדאי לרענן את המסך.
-        </p>
+        </Notice>
       ) : null}
       <MonthSummary
         summary={props.summary}
@@ -57,7 +57,19 @@ export function SalesScreen(props: Props) {
           showStore={props.isOwner}
           filtered={filtered}
         />
-        <Pager page={props.sales.page} pageCount={props.sales.pageCount} total={props.sales.total} hrefFor={props.hrefForPage} />
+        <Pager
+          page={props.sales.page}
+          pageCount={props.sales.pageCount}
+          hrefFor={props.hrefForPage}
+          scroll={false}
+          summary={
+            props.sales.total > 0 ? (
+              <>
+                <Num>{formatNumber(props.sales.total)}</Num> {props.sales.total === 1 ? "עסקה" : "עסקאות"}
+              </>
+            ) : undefined
+          }
+        />
       </Section>
     </>
   );

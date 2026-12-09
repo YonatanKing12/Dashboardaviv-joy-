@@ -1,10 +1,9 @@
 import Link from "next/link";
-import { EmptyState, Page, Section } from "@/ui";
+import { BackLink, EmptyState, Page, Section } from "@/ui";
 import { SettingsIcon } from "@/ui/icons";
 import { rangeHint, settingInputValue, SETTINGS_OWNED_ELSEWHERE, splitSettings } from "../domain/general-settings";
 import type { SettingRow } from "../types";
 import type { SaveAction } from "./form-parts";
-import { BackLink } from "./parts";
 import { SettingForm } from "./setting-form";
 
 type GeneralScreenProps = { basePath: string; settings: SettingRow[]; action: SaveAction };

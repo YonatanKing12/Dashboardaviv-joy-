@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { modulesFor } from "@/lib/auth/permissions";
+import { modulesFor, phoneNavFor, type ModuleDef } from "@/lib/auth/permissions";
 import type { Role } from "@/lib/auth/roles";
 import { formatDate } from "@/lib/format";
 import { Header } from "./header";
@@ -18,10 +18,13 @@ type AppShellProps = {
 
 /**
  * מעטפת האפליקציה: ניווט תחתון בטלפון, סרגל צד צר במחשב, כותרת ותוכן.
- * הניווט נבנה ממפת ההרשאות לפי התפקיד; אין כאן רשימת קישורים נפרדת.
+ * הניווט נבנה ממפת ההרשאות לפי התפקיד; אין כאן רשימת קישורים נפרדת. גם הבחירה
+ * מה גלוי בטלפון ומה מאחורי "עוד" מגיעה משם (phoneNavFor).
  */
 export function AppShell({ user, dataAsOf, signOutAction, pathOverride, children }: AppShellProps) {
-  const items: NavItem[] = modulesFor(user.role).map(({ key, path, label }) => ({ key, path, label }));
+  const toItem = ({ key, path, label }: ModuleDef): NavItem => ({ key, path, label });
+  const items = modulesFor(user.role).map(toItem);
+  const phone = phoneNavFor(user.role);
   const hasNav = items.length > 1;
 
   return (
@@ -44,7 +47,7 @@ export function AppShell({ user, dataAsOf, signOutAction, pathOverride, children
       >
         {children}
       </main>
-      <BottomNav items={items} pathOverride={pathOverride} />
+      <BottomNav visible={phone.visible.map(toItem)} more={phone.more.map(toItem)} pathOverride={pathOverride} />
     </div>
   );
 }

@@ -1,10 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { Button, Dialog, Field, Input, Select } from "@/ui";
+import { Button, Dialog, Field, Input, Notice, Select } from "@/ui";
 import { addLedgerEntry, deleteLedgerEntry } from "../actions";
-import { Notice } from "./parts";
-import { useAction } from "./use-action";
+import { useAction } from "@/lib/use-action";
 
 const KINDS = [
   { value: "bank_transfer", label: "העברה בנקאית" },

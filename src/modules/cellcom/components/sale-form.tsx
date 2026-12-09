@@ -3,7 +3,7 @@
 import { useMemo, useRef, useState, useTransition } from "react";
 import { cx } from "@/lib/cx";
 import { formatDate, formatShekel } from "@/lib/format";
-import { Button, Field, Input, Select } from "@/ui";
+import { Button, Field, Input, Notice, Select } from "@/ui";
 import { CheckIcon } from "@/ui/icons";
 import { IMEI_LENGTH, checkImei, cleanImei } from "../domain/imei";
 import { OTHER_MODEL, groupModels, variantOfLabel } from "../domain/model";
@@ -321,9 +321,9 @@ export function SaleForm({ models, today, submit }: Props) {
         )}
 
         {formError ? (
-          <p role="alert" className="rounded-md bg-danger-soft px-4 py-3 text-sm font-medium text-danger">
+          <Notice tone="danger" role="alert">
             {formError}
-          </p>
+          </Notice>
         ) : null}
 
         <Button type="submit" variant="primary" block loading={pending} className="min-h-14 text-lg">

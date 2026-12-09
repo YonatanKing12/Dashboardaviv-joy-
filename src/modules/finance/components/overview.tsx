@@ -1,9 +1,9 @@
 import Link from "next/link";
 import { formatDate, formatNumber, formatShekel } from "@/lib/format";
-import { ButtonLink, EmptyState, Page, Section, Stat, StatGroup } from "@/ui";
+import { ButtonLink, EmptyState, Money, Notice, Page, Section, Stat, StatGroup } from "@/ui";
 import { FinanceIcon } from "@/ui/icons";
 import type { FinanceOverview, SupplierListItem } from "../types";
-import { checksLabel, FinanceNav, Money, Notice, Row, weekdayName } from "./parts";
+import { checksLabel, FinanceNav, Row, weekdayName } from "./parts";
 
 function SupplierLink({ supplier, base }: { supplier: SupplierListItem; base: string }) {
   const owesUs = supplier.balance < 0;

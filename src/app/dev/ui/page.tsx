@@ -2,24 +2,33 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { formatDate, formatNumber, formatPercent, formatShekel } from "@/lib/format";
 import {
+  BackLink,
   Badge,
   Button,
   DataList,
+  DownloadLink,
   EmptyState,
   Field,
   Input,
+  LinkTabs,
+  Money,
+  Notice,
+  Num,
   Page,
+  PageSkeleton,
+  Pager,
   Select,
   Skeleton,
   SkeletonText,
   Stat,
   StatGroup,
+  Textarea,
   ThemeToggle,
   type DataListColumn,
 } from "@/ui";
 import { CheckIcon, ReceiptsIcon } from "@/ui/icons";
 import { Brand } from "../../_shell/brand";
-import { DialogDemo, TabsDemo, ToastDemo } from "./demos";
+import { ActionDemo, DialogDemo, TabsDemo, ToastDemo } from "./demos";
 
 export const metadata: Metadata = { title: "רכיבי הבסיס" };
 
@@ -42,6 +51,16 @@ const COLUMNS: Array<DataListColumn<SampleRow>> = [
   { key: "share", header: "שינוי", numeric: true, cell: (r) => formatPercent(r.share, { signed: true }) },
   { key: "state", header: "מצב", cell: (r) => STATE_BADGE[r.state] },
 ];
+/** אותה רשימה במצב קומפקטי: הסכום ליד שם הפריט, והשאר בשורת משנה. */
+const COMPACT_COLUMNS: Array<DataListColumn<SampleRow>> = [
+  { key: "name", header: "פריט", primary: true, cell: (r) => r.name },
+  { key: "qty", header: "כמות", numeric: true, cell: (r) => formatNumber(r.qty) },
+  { key: "cost", header: "עלות יחידה", numeric: true, cell: (r) => (r.id === "3" ? "אין מחיר" : formatShekel(r.cost, { agorot: true })) },
+  { key: "share", header: "שינוי", numeric: true, skipWhen: (r) => r.share < 0, cell: (r) => formatPercent(r.share, { signed: true }) },
+  { key: "total", header: "סך הכול", numeric: true, lead: true, cell: (r) => formatShekel(r.qty * r.cost) },
+  { key: "state", header: "מצב", noLabel: true, cell: (r) => STATE_BADGE[r.state] },
+];
+const CATALOG = "/dev/ui";
 
 function Block({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
   return (
@@ -143,6 +162,13 @@ export default function DevUiPage() {
           </Button>
           <Button size="sm">קטן</Button>
         </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button variant="danger-quiet">השבתת המשתמש</Button>
+          <DownloadLink href={CATALOG}>ייצוא לאקסל</DownloadLink>
+        </div>
+        <p className="max-w-prose text-sm text-ink-muted">
+          פעולה הרסנית שפותחת חלון אישור מקבלת danger-quiet; האישור עצמו הוא danger. DownloadLink הוא קישור להורדת קובץ.
+        </p>
         <div className="max-w-sm">
           <Button variant="primary" block>
             רוחב מלא, לטלפון
@@ -170,7 +196,14 @@ export default function DevUiPage() {
           <Field label="שדה נעול" hint="נקבע בהגדרות">
             <Input disabled defaultValue="14 יום" />
           </Field>
+          <Field label="הערה (לא חובה)" hint="Textarea: טקסט של כמה שורות, באותו מראה של Input.">
+            <Textarea rows={2} defaultValue="לתאם את ההחזרה עם הספק עד יום חמישי." />
+          </Field>
         </div>
+      </Block>
+
+      <Block title="useAction" note="ה-hook מ-lib/use-action מריץ פעולת שרת מטופס: מצב המתנה בכפתור, Toast בהצלחה, והודעת שגיאה ליד הטופס.">
+        <ActionDemo />
       </Block>
 
       <Block title="Badge" note="ניטרלי כברירת מחדל. צבע רק כשיש מה לומר.">
@@ -180,6 +213,28 @@ export default function DevUiPage() {
           <Badge tone="warning">נסגר בעוד 3 ימים</Badge>
           <Badge tone="danger">באיחור</Badge>
         </div>
+      </Block>
+
+      <Block title="Notice" note="הודעה בתוך המסך. בלי כותרת: הערה שקטה או שגיאת טופס. עם כותרת: משהו שדורש טיפול, עם קישור לשם.">
+        <div className="flex max-w-prose flex-col gap-3">
+          <Notice>
+            3 שיקים על סך <Money value={12400} /> לא מקושרים לספק, ולכן לא נכללים ביתרות.
+          </Notice>
+          <Notice tone="danger" role="alert">
+            השמירה נכשלה. בדוק את החיבור ונסה שוב.
+          </Notice>
+          <Notice tone="neutral">הנתונים כאן הם של אתמול. הטעינה הבאה הלילה.</Notice>
+          <Notice title="2 מחסנים בלי סיווג" action={{ href: CATALOG, label: "לסיווג" }}>
+            מחסן בלי סיווג לא נכלל בחישוב ההעברות.
+          </Notice>
+        </div>
+      </Block>
+
+      <Block title="Num, Money" note="מספר או סכום בתוך משפט: גופן המספרים, והסימן נשאר צמוד לסכום גם בטקסט מימין לשמאל.">
+        <p className="max-w-prose">
+          נמכרו <Num>{formatNumber(128)}</Num> יחידות בסכום של <Money value={45210.5} agorot />, שהם{" "}
+          <Num className="font-medium text-accent">{formatPercent(0.124, { signed: true })}</Num> מול החודש הקודם.
+        </p>
       </Block>
 
       <Block title="Stat" note="תשובה אחת בראש המסך, ועד שלושה מספרים תומכים. בלי כרטיסים.">
@@ -197,7 +252,35 @@ export default function DevUiPage() {
         <DataList caption="פריטים לדוגמה" columns={COLUMNS} rows={SAMPLE_ROWS} rowKey={(r) => r.id} />
       </Block>
 
-      <Block title="Tabs" note="חצים במקלדת עוברים בין הלשוניות.">
+      <Block
+        title="DataList, מצב קומפקטי"
+        note="לרשימות של ארבע עמודות ומעלה. בטלפון: שם הפריט והערך הראשי בשורה אחת, והשאר בשורת משנה. במחשב: אותה טבלה. טקסט בעמודה מספרית (אין מחיר) נשאר בגופן הרגיל."
+      >
+        <DataList compact caption="פריטים לדוגמה, קומפקטי" columns={COMPACT_COLUMNS} rows={SAMPLE_ROWS} rowKey={(r) => r.id} />
+        <Pager page={2} pageCount={7} hrefFor={() => CATALOG} summary={<><Num>{formatNumber(402)}</Num> פריטים</>} />
+      </Block>
+
+      <Block title="Pager" note="כל רשימה ארוכה מדופדפת. כשמספר העמודים לא ידוע מעבירים hasNext.">
+        <div className="flex max-w-prose flex-col gap-4">
+          <Pager page={1} pageCount={4} hrefFor={() => CATALOG} />
+          <Pager page={3} hasNext hrefFor={() => CATALOG} />
+        </div>
+      </Block>
+
+      <Block title="LinkTabs, BackLink" note="ניווט משנה בין מסכים של מודול: קישורים, לכל מסך כתובת משלו. BackLink חוזר מעמוד משנה.">
+        <LinkTabs
+          label="מסכים לדוגמה"
+          items={[
+            { href: CATALOG, label: "להחלטה", active: true },
+            { href: `${CATALOG}?tab=all`, label: "כל הקליטות" },
+            { href: `${CATALOG}?tab=saved`, label: "הזמנות שמורות" },
+            { href: `${CATALOG}?tab=settings`, label: "הגדרות" },
+          ]}
+        />
+        <BackLink href={CATALOG}>לכל ההזמנות</BackLink>
+      </Block>
+
+      <Block title="Tabs" note="מחליף תוכן באותו עמוד. חצים במקלדת עוברים בין הלשוניות.">
         <TabsDemo />
       </Block>
 
@@ -226,6 +309,10 @@ export default function DevUiPage() {
         <div className="flex max-w-prose flex-col gap-4">
           <Skeleton className="h-11 w-52" />
           <SkeletonText lines={3} />
+        </div>
+        <p className="text-sm text-ink-muted">PageSkeleton, השלד הכללי של מסך בטעינה:</p>
+        <div className="max-w-prose">
+          <PageSkeleton />
         </div>
       </Block>
     </Page>

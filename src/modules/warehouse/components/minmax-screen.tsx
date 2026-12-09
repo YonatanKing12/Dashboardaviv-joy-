@@ -1,10 +1,9 @@
 import Link from "next/link";
 import { formatNumber } from "@/lib/format";
-import { Badge, Button, ButtonLink, EmptyState, Input, Section } from "@/ui";
+import { Badge, Button, ButtonLink, EmptyState, Input, Pager, Section } from "@/ui";
 import type { MinMaxScreenData, RemoveMinMaxAction, SaveMinMaxAction, StoreDefaultRow, StoreInfo } from "../types";
 import { hrefWith } from "./href";
 import { MinMaxEditor } from "./minmax-editor";
-import { Pager } from "./pager";
 
 type Actions = { save: SaveMinMaxAction; remove: RemoveMinMaxAction };
 

@@ -1,6 +1,6 @@
-import { Page } from "@/ui";
+import { Notice, Page } from "@/ui";
 import type { AttentionItem, SettingsArea } from "../domain/overview";
-import { Notice, RowLink, RowList } from "./parts";
+import { RowLink, RowList } from "./parts";
 
 
 type SettingsHomeProps = {

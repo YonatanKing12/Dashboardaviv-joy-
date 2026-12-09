@@ -5,7 +5,7 @@ import { AlertIcon } from "@/ui/icons";
 import type { Anomaly, CompassView } from "../domain/compass";
 import { dayOfMonth, monthName } from "../domain/dates";
 import { compassHref, type CompassLinks } from "./links";
-import { Num } from "./num";
+import { Num } from "@/ui";
 
 function dayList(days: number[]): string {
   const labels = days.map((d) => formatNumber(d));

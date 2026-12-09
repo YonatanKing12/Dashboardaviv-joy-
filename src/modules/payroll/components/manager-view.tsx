@@ -1,5 +1,5 @@
 import { formatNumber, formatShekel } from "@/lib/format";
-import { DataList, EmptyState, Section, Stat, StatGroup, type DataListColumn } from "@/ui";
+import { DataList, EmptyState, Notice, Section, Stat, StatGroup, type DataListColumn } from "@/ui";
 import { PayrollIcon } from "@/ui/icons";
 import { goalProgress } from "../domain/portal";
 import type { ManagerScreen, TeamSale } from "../types";
@@ -68,7 +68,7 @@ export function ManagerView({ screen }: { screen: ManagerScreen }) {
             המשתמש שלך לא מקושר לרשומת עובד, ולכן יעדי הסניף והשכר שלך לא מוצגים. פנו לבעלים כדי לקשר.
           </p>
         ) : !own.outcome.ok ? (
-          <p className="max-w-prose rounded-md bg-warning-soft px-3.5 py-2.5 text-warning">{own.outcome.message}</p>
+          <Notice className="max-w-prose">{own.outcome.message}</Notice>
         ) : (
           <p className="max-w-prose text-ink-muted">נתוני הסניף לתקופה עוד לא הועלו.</p>
         )}

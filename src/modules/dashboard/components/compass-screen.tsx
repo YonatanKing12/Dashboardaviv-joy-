@@ -1,6 +1,5 @@
-import Link from "next/link";
-import { ButtonLink, EmptyState, Section } from "@/ui";
-import { ChevronDownIcon, CompassIcon } from "@/ui/icons";
+import { BackLink, ButtonLink, EmptyState, Section } from "@/ui";
+import { CompassIcon } from "@/ui/icons";
 import { monthLabel } from "../domain/dates";
 import type { CompassResult } from "../types";
 import { AnomalyNotes } from "./anomaly-notes";
@@ -52,13 +51,9 @@ export function CompassScreen({ result, base = "/", keep }: CompassScreenProps) 
     <>
       <header className="flex flex-col gap-1">
         {showBackToNetwork ? (
-          <Link
-            href={compassHref(links, { month: view.month })}
-            className="-ms-1 inline-flex min-h-touch items-center gap-1 self-start text-sm text-ink-muted hover:text-ink"
-          >
-            <ChevronDownIcon className="size-4 -rotate-90" />
+          <BackLink href={compassHref(links, { month: view.month })}>
             לכל הרשת
-          </Link>
+          </BackLink>
         ) : null}
         <div className="flex flex-wrap items-center justify-between gap-x-4">
           <h2 className="text-lg font-bold text-ink [overflow-wrap:anywhere]">

@@ -1,9 +1,8 @@
 import Link from "next/link";
 import { formatDate, formatDateTime, formatNumber } from "@/lib/format";
-import { Badge, ButtonLink, DataList, EmptyState, type DataListColumn } from "@/ui";
+import { Badge, ButtonLink, DataList, EmptyState, Pager, type DataListColumn } from "@/ui";
 import type { ReportSummary } from "../types";
 import { hrefWith } from "./href";
-import { Pager } from "./pager";
 
 export function HistoryScreen({
   basePath,

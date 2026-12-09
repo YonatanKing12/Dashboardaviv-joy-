@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import { cx } from "@/lib/cx";
 import { formatShekel } from "@/lib/format";
-import { Button, Field, Input, Sheet, useToast } from "@/ui";
+import { Button, Field, Input, Notice, Sheet, Textarea, useToast } from "@/ui";
 import { CheckIcon } from "@/ui/icons";
 import {
   ACTION_LABELS,
@@ -243,20 +243,14 @@ export function DecisionSheet({ line, targets, decideAction, onClose, onDecided 
 
           {action ? (
             <Field label="הערה (לא חובה)">
-              <textarea
-                value={note}
-                onChange={(event) => setNote(event.target.value)}
-                maxLength={NOTE_MAX_LENGTH}
-                rows={2}
-                className="block w-full rounded-md border border-line-strong bg-surface px-3.5 py-2.5 text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
-              />
+              <Textarea value={note} onChange={(event) => setNote(event.target.value)} maxLength={NOTE_MAX_LENGTH} rows={2} />
             </Field>
           ) : null}
 
           {error ? (
-            <p role="alert" className="rounded-md bg-danger-soft px-3.5 py-2.5 text-sm font-medium text-danger">
+            <Notice tone="danger" role="alert">
               {error}
-            </p>
+            </Notice>
           ) : null}
         </div>
       ) : null}

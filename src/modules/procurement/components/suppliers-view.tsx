@@ -1,12 +1,11 @@
 import Link from "next/link";
 import { formatNumber, formatShekel } from "@/lib/format";
-import { Badge, ButtonLink, EmptyState } from "@/ui";
+import { Badge, ButtonLink, EmptyState, Pager } from "@/ui";
 import { CheckIcon, ChevronDownIcon } from "@/ui/icons";
 import type { SupplierSummary } from "../domain/suggestions";
 import type { SuppliersToOrderData } from "../types";
 import { DataNotesBlock } from "./data-notes";
 import { forItemsText, itemsText } from "./explain";
-import { Pager } from "./pager";
 
 type Props = {
   data: SuppliersToOrderData;
@@ -94,7 +93,7 @@ export function SuppliersView({ data, basePath = "/procurement", supplierHref }:
         ))}
       </ul>
 
-      <Pager page={data.page} pages={data.pages} hrefFor={(page) => `${basePath}?page=${page}`} />
+      <Pager page={data.page} pageCount={data.pages} hrefFor={(page) => `${basePath}?page=${page}`} />
 
       <p className="text-sm text-ink-muted">
         פריט נכנס לרשימה כשהמלאי שלו מספיק לפחות מ-<span className="num">{formatNumber(data.settings.reorderDays)}</span> ימים, לפי קצב המכירה

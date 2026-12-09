@@ -2,15 +2,12 @@
 
 import { useMemo, useState } from "react";
 import { formatNumber } from "@/lib/format";
-import { Badge, Button, Field, Input, Select } from "@/ui";
+import { Badge, Button, Field, Input, Notice, Select, Textarea } from "@/ui";
 import { importMetrics } from "../actions";
 import { matchUpload, parseMetricsTable, type UploadTarget } from "../domain/metrics-upload";
 import { monthLabel } from "../domain/rules";
 import type { UploadScreen } from "../types";
-import { useAction } from "./use-action";
-
-const CONTROL =
-  "block w-full rounded-md border border-line-strong bg-surface p-3.5 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25";
+import { useAction } from "@/lib/use-action";
 
 /**
  * העלאה ידנית של מדדים: מדביקים טבלה מגיליון, רואים בדיוק מה ייכנס, ורק אז שומרים.
@@ -58,11 +55,11 @@ export function MetricsUpload({ screen, initialText = "" }: { screen: UploadScre
         <label htmlFor="metrics-text" className="text-sm font-medium text-ink">
           הדביקו כאן את הטבלה מהגיליון
         </label>
-        <textarea
+        <Textarea
           id="metrics-text"
           dir="rtl"
           rows={7}
-          className={CONTROL}
+          className="text-sm"
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder={example}
@@ -114,9 +111,9 @@ export function MetricsUpload({ screen, initialText = "" }: { screen: UploadScre
           ) : null}
 
           {save.error ? (
-            <p role="alert" className="rounded-md bg-danger-soft px-3.5 py-2.5 text-sm text-danger">
+            <Notice tone="danger" role="alert">
               {save.error}
-            </p>
+            </Notice>
           ) : null}
           <div>
             <Button
@@ -132,7 +129,7 @@ export function MetricsUpload({ screen, initialText = "" }: { screen: UploadScre
                       dataTo,
                       rows: preview.matched.matched.map((row) => ({ id: row.id, values: row.values })),
                     }),
-                  () => setText(""),
+                  { onDone: () => setText("") },
                 )
               }
             >

@@ -1,12 +1,12 @@
 import Link from "next/link";
-import { Badge, Button, ButtonLink, EmptyState, Input, Page, Section } from "@/ui";
+import { BackLink, Badge, Button, ButtonLink, EmptyState, Input, Page, Pager, Section } from "@/ui";
 import { PayrollIcon } from "@/ui/icons";
 import { isFromComax, jobRoleLabel } from "../domain/employees";
 import { storeLabel } from "../domain/stores";
 import type { AppUserRow, EmployeeRow, Paged, StoreRow } from "../types";
 import { EmployeeForm } from "./employee-form";
 import type { Option, SaveAction } from "./form-parts";
-import { BackLink, Lede, Pager, RowLink, RowList } from "./parts";
+import { Lede, RowLink, RowList } from "./parts";
 
 function storeOptions(stores: StoreRow[]): Option[] {
   return stores.filter((s) => s.is_active && s.kind !== "unclassified").map((s) => ({ id: s.id, label: storeLabel(s) }));

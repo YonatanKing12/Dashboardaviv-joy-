@@ -144,7 +144,8 @@
     width: 100%;
     border-collapse: collapse;
   }
-  @media (max-width: 47.999rem) {
+  /* הרשימה היא למסך צר בלבד; בהדפסה זו תמיד טבלה, גם כשהדף צר מ-48rem */
+  @media screen and (max-width: 47.999rem) {
     .ui-datalist,
     .ui-datalist tbody,
     .ui-datalist tr,
@@ -191,8 +192,59 @@
       font-size: var(--text-sm);
       line-height: var(--text-sm--line-height);
     }
+
+    /* מצב קומפקטי: כותרת וערך ראשי בשורה אחת, ושאר העמודות ברצף בשורת משנה */
+    .ui-datalist[data-compact] tr {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      column-gap: 0.875rem;
+      row-gap: 0;
+    }
+    /* שובר שורה בין הכותרת והערך הראשי לבין שורת המשנה */
+    .ui-datalist[data-compact] tr::before {
+      content: "";
+      flex-basis: 100%;
+      order: 2;
+    }
+    .ui-datalist[data-compact] td[data-primary] {
+      order: 0;
+      flex: 1 1 0;
+      min-width: 0;
+      padding-block-end: 0;
+    }
+    .ui-datalist[data-compact] td[data-lead] {
+      order: 1;
+      display: block;
+      flex: none;
+    }
+    .ui-datalist[data-compact] td[data-lead]::before,
+    .ui-datalist[data-compact] td[data-nolabel]::before {
+      content: none;
+    }
+    .ui-datalist[data-compact] td[data-lead] > * {
+      font-size: var(--text-base);
+      line-height: var(--text-base--line-height);
+    }
+    .ui-datalist[data-compact] td:not([data-primary], [data-lead]) {
+      order: 3;
+      display: inline-flex;
+      align-items: baseline;
+      gap: 0.375rem;
+      min-width: 0;
+      margin-block-start: 0.25rem;
+    }
+    .ui-datalist[data-compact] td:not([data-primary], [data-lead]) > * {
+      text-align: start;
+    }
+    .ui-datalist[data-compact] td[data-nolabel] {
+      margin-inline-start: auto;
+    }
+    .ui-datalist[data-compact] td[data-skip] {
+      display: none;
+    }
   }
-  @media (min-width: 48rem) {
+  @media print, (min-width: 48rem) {
     .ui-datalist th {
       padding: 0 0.75rem 0.625rem;
       font-size: var(--text-xs);
@@ -226,6 +278,27 @@
     }
     .ui-datalist td[data-primary] {
       font-weight: 500;
+    }
+  }
+
+  /* ===== הדפסה: עמוד שיש בו ‎.print-area מודפס בלי המעטפת, שחור על לבן ===== */
+  @media print {
+    body:has(.print-area) * {
+      visibility: hidden !important;
+    }
+    .print-area,
+    .print-area * {
+      visibility: visible !important;
+      color: #000 !important;
+    }
+    .print-area {
+      position: absolute;
+      inset: 0 0 auto 0;
+      padding: 0 !important;
+      background: #fff !important;
+    }
+    @page {
+      margin: 16mm;
     }
   }
 

@@ -6,7 +6,7 @@ import { Button, Dialog, Field, Input, Select } from "@/ui";
 import { addAdjustment, deleteAdjustment } from "../actions";
 import { ADJUSTMENT_LABELS, type AdjustmentKind } from "../domain/payroll";
 import type { AdjustmentView } from "../types";
-import { useAction } from "./use-action";
+import { useAction } from "@/lib/use-action";
 
 const KINDS: AdjustmentKind[] = ["travel", "food", "recreation", "other", "fine"];
 
@@ -95,10 +95,12 @@ export function Adjustments({
             onClick={() =>
               add.run(
                 () => addAdjustment({ periodId, employeeId, kind, amount, note }),
-                () => {
-                  setAmount("");
-                  setNote("");
-                  close();
+                {
+                  onDone: () => {
+                    setAmount("");
+                    setNote("");
+                    close();
+                  },
                 },
               )
             }

@@ -1,10 +1,13 @@
-import { CompassSkeleton } from "@/modules/dashboard/components/compass-skeleton";
-import { Page } from "@/ui";
+import { Page, PageSkeleton } from "@/ui";
 
+/**
+ * השלד הכללי: מוצג בכל מסך שאין לו loading.tsx משלו. כותרת, מספר מרכזי ורשימה,
+ * בלי להתחייב למבנה של מסך מסוים. למצפן יש שלד משלו ב-‎(compass)/loading.tsx.
+ */
 export default function Loading() {
   return (
     <Page>
-      <CompassSkeleton />
+      <PageSkeleton />
     </Page>
   );
 }

@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useTransition } from "react";
-import { Button, Field, Input, Select, useToast } from "@/ui";
+import { useState } from "react";
+import { useAction } from "@/lib/use-action";
+import { Button, Field, Input, Select, Textarea } from "@/ui";
 import {
   addModels,
   deleteAlias,
@@ -10,25 +11,7 @@ import {
   setDistributor,
   updateModel,
 } from "../actions";
-import type { ActionResult, Named } from "../types";
-
-/** מריץ פעולת שרת, מציג הודעה, ומחזיר אם הצליחה. */
-function useAction() {
-  const [pending, startTransition] = useTransition();
-  const [error, setError] = useState<string | null>(null);
-  const { toast } = useToast();
-  function run(action: () => Promise<ActionResult>, done: string, after?: () => void) {
-    setError(null);
-    startTransition(async () => {
-      const result = await action();
-      if (result.ok) {
-        toast({ title: done, tone: "positive" });
-        after?.();
-      } else setError(result.message);
-    });
-  }
-  return { pending, error, run, clearError: () => setError(null) };
-}
+import type { Named } from "../types";
 
 /** תעריף עמלה חדש: ממתי, וכמה ליחידה. */
 export function RateForm({ today }: { today: string }) {
@@ -40,7 +23,7 @@ export function RateForm({ today }: { today: string }) {
       className="flex flex-col gap-3"
       onSubmit={(event) => {
         event.preventDefault();
-        run(() => saveCommissionRate({ validFrom, amount }), "התעריף נשמר", () => setAmount(""));
+        run(() => saveCommissionRate({ validFrom, amount }), { done: "התעריף נשמר", onDone: () => setAmount("") });
       }}
     >
       <div className="grid grid-cols-2 items-end gap-3 md:flex">
@@ -67,7 +50,7 @@ export function DeleteRateButton({ validFrom }: { validFrom: string }) {
   const { pending, error, run } = useAction();
   return (
     <span className="flex flex-col items-end">
-      <Button size="sm" variant="ghost" loading={pending} onClick={() => run(() => deleteCommissionRate({ validFrom }), "התעריף נמחק")}>
+      <Button size="sm" variant="ghost" loading={pending} onClick={() => run(() => deleteCommissionRate({ validFrom }), { done: "התעריף נמחק" })}>
         מחיקה
       </Button>
       {error ? <span className="text-xs text-danger">{error}</span> : null}
@@ -84,7 +67,7 @@ export function AddModelsForm() {
       className="flex max-w-prose flex-col gap-3"
       onSubmit={(event) => {
         event.preventDefault();
-        run(() => addModels({ lines }), "הדגמים נשמרו", () => setLines(""));
+        run(() => addModels({ lines }), { done: "הדגמים נשמרו", onDone: () => setLines("") });
       }}
     >
       <Field
@@ -92,13 +75,7 @@ export function AddModelsForm() {
         hint="דגם בכל שורה, עם נפח וצבע: iPhone 17 256 — Black. אפשר להוסיף מחיר אחרי פסיק."
         error={error}
       >
-        <textarea
-          value={lines}
-          onChange={(e) => setLines(e.target.value)}
-          rows={4}
-          dir="auto"
-          className="block w-full rounded-md border border-line-strong bg-surface px-3.5 py-2.5 text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
-        />
+        <Textarea value={lines} onChange={(e) => setLines(e.target.value)} rows={4} />
       </Field>
       <Button type="submit" variant="primary" loading={pending} disabled={lines.trim() === ""} className="self-start">
         הוספת הדגמים
@@ -117,7 +94,7 @@ export function ModelActiveToggle({ modelKey, label, isActive }: { modelKey: str
         variant="ghost"
         loading={pending}
         aria-label={`${isActive ? "הסתרת" : "החזרת"} ${label}`}
-        onClick={() => run(() => updateModel({ key: modelKey, isActive: !isActive }), isActive ? "הדגם הוסתר מהטופס" : "הדגם חזר לטופס")}
+        onClick={() => run(() => updateModel({ key: modelKey, isActive: !isActive }), { done: isActive ? "הדגם הוסתר מהטופס" : "הדגם חזר לטופס" })}
       >
         {isActive ? "הסתרה" : "החזרה לטופס"}
       </Button>
@@ -130,7 +107,7 @@ export function DeleteAliasButton({ aliasKey }: { aliasKey: string }) {
   const { pending, error, run } = useAction();
   return (
     <span className="flex flex-col items-end">
-      <Button size="sm" variant="ghost" loading={pending} onClick={() => run(() => deleteAlias({ aliasKey }), "השיוך נמחק")}>
+      <Button size="sm" variant="ghost" loading={pending} onClick={() => run(() => deleteAlias({ aliasKey }), { done: "השיוך נמחק" })}>
         מחיקה
       </Button>
       {error ? <span className="text-xs text-danger">{error}</span> : null}
@@ -148,7 +125,7 @@ export function DistributorForm({ suppliers, current }: { suppliers: Named[]; cu
       className="flex max-w-prose flex-col gap-3"
       onSubmit={(event) => {
         event.preventDefault();
-        run(() => setDistributor({ supplierId: value === "" ? null : Number(value) }), "המפיץ נשמר");
+        run(() => setDistributor({ supplierId: value === "" ? null : Number(value) }), { done: "המפיץ נשמר" });
       }}
     >
       <div className="flex items-end gap-3">

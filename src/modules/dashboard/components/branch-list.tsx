@@ -3,7 +3,7 @@ import { formatShekel } from "@/lib/format";
 import { ChevronDownIcon } from "@/ui/icons";
 import type { BranchRow, CompassView } from "../domain/compass";
 import { compassHref, type CompassLinks } from "./links";
-import { Num } from "./num";
+import { Num } from "@/ui";
 
 function Row({ branch, max, view, links }: { branch: BranchRow; max: number; view: CompassView; links: CompassLinks }) {
   const share = branch.revenue !== null && max > 0 ? Math.max(branch.revenue, 0) / max : 0;

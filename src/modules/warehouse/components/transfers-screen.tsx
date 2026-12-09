@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { formatDate, formatDateTime, formatNumber } from "@/lib/format";
-import { ButtonLink, DownloadLink, EmptyState, Stat, StatGroup } from "@/ui";
+import { ButtonLink, DownloadLink, EmptyState, Pager, Stat, StatGroup } from "@/ui";
 import { WarehouseIcon } from "@/ui/icons";
 import type { TransferView } from "../domain/view";
 import type {
@@ -14,7 +14,6 @@ import type {
 import { DeleteReportButton } from "./delete-report-button";
 import { FilterBar } from "./filter-bar";
 import { hrefWith } from "./href";
-import { Pager } from "./pager";
 import { SaveReportButton } from "./save-report-button";
 import { TransferList } from "./transfer-list";
 

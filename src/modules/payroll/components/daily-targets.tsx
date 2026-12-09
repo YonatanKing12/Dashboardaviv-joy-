@@ -6,7 +6,7 @@ import { Button, Dialog, EmptyState, Field, Input, Select } from "@/ui";
 import { deleteDailyTarget, saveDailyTarget } from "../actions";
 import type { TargetsScreen } from "../types";
 import { formatMetric } from "./display";
-import { useAction } from "./use-action";
+import { useAction } from "@/lib/use-action";
 
 /** יעדים יומיים: קביעת יעד (לסניף או לעובד) ורשימת היעדים, מקובצת לפי יום. */
 export function DailyTargets({ screen }: { screen: Omit<TargetsScreen, "page" | "hasMore"> }) {
@@ -109,10 +109,12 @@ export function DailyTargets({ screen }: { screen: Omit<TargetsScreen, "page" | 
             onClick={() =>
               save.run(
                 () => saveDailyTarget({ storeId, date, employeeId: employeeId === "" ? null : employeeId, metricKey, value, note }),
-                () => {
-                  setValue("");
-                  setNote("");
-                  close();
+                {
+                  onDone: () => {
+                    setValue("");
+                    setNote("");
+                    close();
+                  },
                 },
               )
             }

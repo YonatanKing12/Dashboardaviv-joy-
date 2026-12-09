@@ -1,10 +1,9 @@
 import { formatNumber, formatShekel } from "@/lib/format";
-import { Badge, EmptyState } from "@/ui";
+import { Badge, EmptyState, Pager } from "@/ui";
 import { CheckIcon } from "@/ui/icons";
 import type { StuckData } from "../types";
 import { DataNotesBlock } from "./data-notes";
 import { explainStuck, forItemsText, itemsText, STUCK_LABELS } from "./explain";
-import { Pager } from "./pager";
 
 /** עודפים ומלאי שלא זז: רשימה אחת, לפי הכסף שתקוע. */
 export function StuckView({ data, basePath = "/procurement" }: { data: StuckData; basePath?: string }) {
@@ -69,7 +68,7 @@ export function StuckView({ data, basePath = "/procurement" }: { data: StuckData
         ))}
       </ul>
 
-      <Pager page={data.page} pages={data.pages} hrefFor={(page) => `${basePath}/stuck?page=${page}`} />
+      <Pager page={data.page} pageCount={data.pages} hrefFor={(page) => `${basePath}/stuck?page=${page}`} />
 
       <p className="text-sm text-ink-muted">
         לא זז: יש מלאי, ואין מכירה כבר יותר מ-<span className="num">{formatNumber(settings.deadDays)}</span> ימים. עודף: המלאי מספיק ליותר מ-

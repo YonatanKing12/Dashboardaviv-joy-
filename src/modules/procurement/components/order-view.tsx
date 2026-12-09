@@ -1,22 +1,8 @@
 import { formatDate, formatNumber, formatShekel } from "@/lib/format";
-import { Badge, DataList, type DataListColumn } from "@/ui";
+import { BackLink, Badge, DataList, type DataListColumn } from "@/ui";
 import type { OrderDetail, OrderLineView } from "../types";
 import { forItemsText, STATUS_LABELS, STATUS_TONES } from "./explain";
 import { OrderActions } from "./order-actions";
-import { BackLink } from "./order-editor";
-
-/**
- * בהדפסה מוצגת רק ההזמנה עצמה: בלי הניווט, בלי הכפתורים, שחור על לבן.
- * הכלל כאן ולא ב-globals.css כי המודול לא נוגע בקבצים משותפים; כדאי להעביר לשם.
- */
-const PRINT_CSS = `
-@media print {
-  body * { visibility: hidden !important; }
-  [data-print-area], [data-print-area] * { visibility: visible !important; color: #000 !important; }
-  [data-print-area] { position: absolute; inset: 0 0 auto 0; padding: 0 !important; background: #fff !important; }
-  [data-print-area] .ui-datalist, [data-print-area] .ui-datalist tbody { display: table; width: 100%; }
-  @page { margin: 16mm; }
-}`;
 
 const COLUMNS: Array<DataListColumn<OrderLineView>> = [
   { key: "name", header: "פריט", primary: true, cell: (line) => <span className="break-words">{line.name}</span> },
@@ -32,6 +18,7 @@ const COLUMNS: Array<DataListColumn<OrderLineView>> = [
     key: "total",
     header: 'סה"כ',
     numeric: true,
+    lead: true,
     cell: (line) => <bdi>{line.unitCost === null ? "אין מחיר" : formatShekel(line.qty * line.unitCost)}</bdi>,
   },
 ];
@@ -40,10 +27,10 @@ const COLUMNS: Array<DataListColumn<OrderLineView>> = [
 export function OrderView({ order, basePath = "/procurement" }: { order: OrderDetail; basePath?: string }) {
   return (
     <>
-      <style>{PRINT_CSS}</style>
       <BackLink href={`${basePath}/orders`}>לכל ההזמנות</BackLink>
 
-      <div data-print-area className="flex flex-col gap-6">
+      {/* print-area (globals.css): בהדפסה מוצגת רק ההזמנה עצמה, בלי הניווט והכפתורים. */}
+      <div className="print-area flex flex-col gap-6">
         <header className="flex flex-col gap-1">
           <p className="text-sm text-ink-muted">
             הזמנה <span className="num">{order.id}</span> מתאריך <span className="num">{formatDate(order.createdAt)}</span>
@@ -72,34 +59,14 @@ export function OrderView({ order, basePath = "/procurement" }: { order: OrderDe
           {order.notes ? <p className="text-sm text-ink">{order.notes}</p> : null}
         </header>
 
-        {/* בטלפון: שורה קומפקטית לפריט. במחשב ובהדפסה: טבלה מלאה. */}
-        <ul className="flex flex-col md:hidden print:hidden">
-          {order.lines.map((line) => (
-            <li key={line.productId} className="flex items-start gap-4 border-b border-line py-3 last:border-b-0">
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <p className="break-words font-medium text-ink">{line.name}</p>
-                <p className="text-sm text-ink-muted">
-                  <span className="num text-ink">{formatNumber(line.qty)}</span> יחידות
-                  {line.unitCost === null ? null : (
-                    <>
-                      , <bdi className="num">{formatShekel(line.unitCost, { agorot: true })}</bdi> ליחידה
-                    </>
-                  )}
-                </p>
-              </div>
-              <bdi className="num shrink-0 text-ink">{line.unitCost === null ? "אין מחיר" : formatShekel(line.qty * line.unitCost)}</bdi>
-            </li>
-          ))}
-        </ul>
-        <div className="hidden md:block print:block">
-          <DataList
-            caption={`שורות ההזמנה מ${order.supplierName}`}
-            columns={COLUMNS}
-            rows={order.lines}
-            rowKey={(line) => String(line.productId)}
-            empty={<p className="text-ink-muted">בהזמנה הזאת אין שורות.</p>}
-          />
-        </div>
+        <DataList
+          compact
+          caption={`שורות ההזמנה מ${order.supplierName}`}
+          columns={COLUMNS}
+          rows={order.lines}
+          rowKey={(line) => String(line.productId)}
+          empty={<p className="text-ink-muted">בהזמנה הזאת אין שורות.</p>}
+        />
       </div>
 
       <OrderActions orderId={order.id} status={order.status} exportHref={`${basePath}/orders/${order.id}/export`} />

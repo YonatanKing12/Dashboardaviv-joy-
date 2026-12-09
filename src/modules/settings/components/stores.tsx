@@ -1,4 +1,4 @@
-import { Badge, EmptyState, Page, Section } from "@/ui";
+import { BackLink, Badge, EmptyState, Notice, Page, Section } from "@/ui";
 import { WarehouseIcon } from "@/ui/icons";
 import {
   needsClassification,
@@ -11,7 +11,7 @@ import {
 } from "../domain/stores";
 import type { StoreRow } from "../types";
 import type { SaveAction } from "./form-parts";
-import { BackLink, Lede, Notice, RowLink, RowList } from "./parts";
+import { Lede, RowLink, RowList } from "./parts";
 import { StoreForm } from "./store-form";
 
 function StoreRowLink({ basePath, store }: { basePath: string; store: StoreRow }) {

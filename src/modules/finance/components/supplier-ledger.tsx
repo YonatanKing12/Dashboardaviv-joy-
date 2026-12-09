@@ -1,9 +1,9 @@
 import Link from "next/link";
 import { formatDate, formatNumber, formatShekel } from "@/lib/format";
-import { Badge, ButtonLink, Page, Section, Stat, StatGroup } from "@/ui";
+import { Badge, ButtonLink, Money, Page, Pager, Section, Stat, StatGroup } from "@/ui";
 import type { LedgerEntryView, SupplierLedgerData } from "../types";
 import { AddLedgerEntry, DeleteLedgerEntry } from "./ledger-entry-form";
-import { Money, Pager, ViewLinks } from "./parts";
+import { ViewLinks } from "./parts";
 
 function EntryAmount({ entry }: { entry: LedgerEntryView }) {
   if (entry.notCounted) {

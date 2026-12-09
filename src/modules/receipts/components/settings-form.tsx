@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { Button, Field, Input, useToast } from "@/ui";
+import { Button, Field, Input, Notice, useToast } from "@/ui";
 import { validateSettings, type ReceiptSettings, type SettingsInput } from "../domain/settings";
 import type { ActionResult } from "../types";
 
@@ -100,9 +100,9 @@ export function SettingsForm({ settings, canEdit, saveAction }: Props) {
       </Field>
 
       {error ? (
-        <p role="alert" className="rounded-md bg-danger-soft px-3.5 py-2.5 text-sm font-medium text-danger">
+        <Notice tone="danger" role="alert">
           {error}
-        </p>
+        </Notice>
       ) : null}
 
       {canEdit ? (

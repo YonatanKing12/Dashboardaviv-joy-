@@ -3,7 +3,7 @@ import type { ButtonHTMLAttributes, ComponentProps, ReactNode } from "react";
 import { cx } from "@/lib/cx";
 import { SpinnerIcon } from "./icons";
 
-export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "danger-quiet";
 export type ButtonSize = "md" | "sm";
 
 const VARIANTS: Record<ButtonVariant, string> = {
@@ -12,6 +12,8 @@ const VARIANTS: Record<ButtonVariant, string> = {
   secondary: "border border-line-strong bg-transparent text-ink hover:bg-sunken",
   ghost: "bg-transparent text-ink-muted hover:bg-sunken hover:text-ink",
   danger: "bg-danger-solid text-on-danger hover:opacity-90",
+  // פעולה הרסנית שעוד דורשת אישור: הכפתור שפותח את חלון האישור. האישור עצמו הוא danger.
+  "danger-quiet": "border border-danger/45 bg-transparent text-danger hover:bg-danger-soft",
 };
 
 const SIZES: Record<ButtonSize, string> = {

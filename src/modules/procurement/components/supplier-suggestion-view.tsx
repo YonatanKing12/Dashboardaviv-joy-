@@ -1,9 +1,9 @@
 import { formatNumber } from "@/lib/format";
-import { ButtonLink, EmptyState } from "@/ui";
+import { BackLink, ButtonLink, EmptyState } from "@/ui";
 import { CheckIcon } from "@/ui/icons";
 import type { SupplierSuggestionData } from "../types";
 import { DataNotesBlock } from "./data-notes";
-import { BackLink, OrderEditor } from "./order-editor";
+import { OrderEditor } from "./order-editor";
 
 /** הצעת ההזמנה לספק אחד. */
 export function SupplierSuggestionView({ data, basePath = "/procurement" }: { data: SupplierSuggestionData; basePath?: string }) {

@@ -1,5 +1,5 @@
 import { formatDate, formatShekel } from "@/lib/format";
-import { Badge, DataList, Section, type DataListColumn } from "@/ui";
+import { Badge, DataList, Notice, Section, type DataListColumn } from "@/ui";
 import { rateForDate } from "../domain/commission";
 import type { CellcomAliasRow, CellcomModelRow, CellcomRateRow, Named } from "../types";
 import {
@@ -53,17 +53,17 @@ export function SettingsScreen({ today, models, rates, aliases, suppliers, distr
   return (
     <>
       {loadError ? (
-        <p role="alert" className="rounded-md bg-danger-soft px-4 py-3 text-sm font-medium text-danger">
+        <Notice tone="danger" role="alert">
           חלק מההגדרות לא נטענו. כדאי לרענן את המסך לפני שמשנים משהו.
-        </p>
+        </Notice>
       ) : null}
 
       <Section title="עמלה ליחידה">
         {current === null ? (
-          <p className="max-w-prose rounded-md bg-warning-soft px-4 py-3 text-sm text-warning">
+          <Notice className="max-w-prose">
             לא הוגדר תעריף. העמלה היא הרווח של העסק מכל מכירת סלקום; עד שיוקלד תעריף, המערכת לא מציגה עמלה צפויה ולא מחשבת מה
             חייבים לעסק.
-          </p>
+          </Notice>
         ) : (
           <p className="text-ink">
             התעריף היום: <bdi className="num text-xl font-medium">{formatShekel(current, { agorot: true })}</bdi> ליחידה

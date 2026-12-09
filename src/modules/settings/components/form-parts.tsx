@@ -1,52 +1,40 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { cx } from "@/lib/cx";
-import { useToast } from "@/ui";
+import { useAction } from "@/lib/use-action";
+import { Notice } from "@/ui";
 import type { ActionResult } from "../types";
 
 export type SaveAction = (input: unknown) => Promise<ActionResult>;
 
 /**
- * שליחה של טופס לפעולת שרת: מצב המתנה, הודעת שגיאה מתחת לטופס, והודעת הצלחה
- * באותן מילים של הכפתור. אחרי הצלחה חוזרים לרשימה, אם נמסרה.
+ * שליחה של טופס הגדרות לפעולת שרת, מעל ה-hook המשותף (lib/use-action): הפעולה
+ * נקבעת פעם אחת לטופס, ואחרי הצלחה חוזרים לרשימה, אם נמסרה.
  */
 export function useSave(action: SaveAction, options: { done: string; backHref?: string }) {
   const router = useRouter();
-  const { toast } = useToast();
-  const [pending, startTransition] = useTransition();
-  const [error, setError] = useState<string | null>(null);
+  const { run, pending, error, clearError } = useAction(options.done);
 
   function save(input: unknown, after?: () => void) {
-    setError(null);
-    startTransition(async () => {
-      let result: ActionResult;
-      try {
-        result = await action(input);
-      } catch {
-        result = { ok: false, message: "אין תשובה מהשרת. בדוק את החיבור ונסה שוב." };
-      }
-      if (!result.ok) {
-        setError(result.message);
-        return;
-      }
-      toast({ title: options.done, tone: "positive" });
-      after?.();
-      if (options.backHref) router.push(options.backHref);
-      router.refresh();
+    run(() => action(input), {
+      onDone: () => {
+        after?.();
+        if (options.backHref) router.push(options.backHref);
+      },
     });
   }
 
-  return { pending, error, save, clearError: () => setError(null) };
+  return { pending, error, save, clearError };
 }
 
 export function FormError({ message }: { message: string | null }) {
   if (!message) return null;
   return (
-    <p role="alert" className="rounded-md bg-danger-soft px-4 py-3 text-sm font-medium text-danger">
+    <Notice tone="danger" role="alert">
       {message}
-    </p>
+    </Notice>
   );
 }
 

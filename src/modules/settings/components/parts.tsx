@@ -9,19 +9,6 @@ function ForwardIcon({ className }: { className?: string }) {
   return <ChevronDownIcon className={cx("size-5 shrink-0 rotate-90 text-ink-faint", className)} />;
 }
 
-/** קישור חזרה לעמוד שמעל. בטלפון זה הניווט היחיד בין עמודי המשנה. */
-export function BackLink({ href, children }: { href: string; children: ReactNode }) {
-  return (
-    <Link
-      href={href}
-      className="-my-2 inline-flex min-h-touch items-center gap-1 self-start text-sm font-medium text-ink-muted hover:text-ink"
-    >
-      <ChevronDownIcon className="size-4 -rotate-90" />
-      {children}
-    </Link>
-  );
-}
-
 /** רשימת שורות שכל אחת מהן נפתחת לעמוד. קו דק בין שורות, בלי כרטיסים. */
 export function RowList({ children, label, className }: { children: ReactNode; label: string; className?: string }) {
   return (
@@ -60,67 +47,6 @@ export function RowLink({
         <ForwardIcon />
       </Link>
     </li>
-  );
-}
-
-/** הודעה שדורשת תשומת לב. צבע רק כשיש מה לומר. */
-export function Notice({
-  tone = "warning",
-  title,
-  children,
-  action,
-}: {
-  tone?: "warning" | "danger" | "neutral";
-  title: string;
-  children?: ReactNode;
-  action?: { href: string; label: string };
-}) {
-  const tones = {
-    warning: "bg-warning-soft text-warning",
-    danger: "bg-danger-soft text-danger",
-    neutral: "bg-sunken text-ink-muted",
-  } as const;
-  return (
-    <div className={cx("flex flex-col gap-3 rounded-md px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between", tones[tone])}>
-      <div className="flex min-w-0 gap-3">
-        {tone === "neutral" ? null : <AlertIcon className="mt-0.5 size-5 shrink-0" />}
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <p className="font-medium">{title}</p>
-          {children ? <div className="text-sm text-ink">{children}</div> : null}
-        </div>
-      </div>
-      {action ? (
-        <ButtonLink href={action.href} size="sm" className="shrink-0 self-start bg-surface sm:self-auto">
-          {action.label}
-        </ButtonLink>
-      ) : null}
-    </div>
-  );
-}
-
-/** מעבר בין עמודים של רשימה ארוכה. מוצג רק כשיש לאן לעבור. */
-export function Pager({ page, hasNext, hrefFor }: { page: number; hasNext: boolean; hrefFor: (page: number) => string }) {
-  if (page === 1 && !hasNext) return null;
-  return (
-    <nav aria-label="עמודים" className="flex items-center justify-between gap-4">
-      {page > 1 ? (
-        <ButtonLink href={hrefFor(page - 1)} size="sm">
-          הקודם
-        </ButtonLink>
-      ) : (
-        <span />
-      )}
-      <span className="text-sm text-ink-muted">
-        עמוד <span className="num">{page}</span>
-      </span>
-      {hasNext ? (
-        <ButtonLink href={hrefFor(page + 1)} size="sm">
-          הבא
-        </ButtonLink>
-      ) : (
-        <span />
-      )}
-    </nav>
   );
 }
 

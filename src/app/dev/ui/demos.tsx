@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Button, Dialog, Field, Input, Select, Tabs, useToast } from "@/ui";
+import { useAction, type ActionOutcome } from "@/lib/use-action";
+import { Button, Dialog, Field, Input, Notice, Select, Tabs, useToast } from "@/ui";
 
 export function DialogDemo() {
   const [open, setOpen] = useState(false);
@@ -68,5 +69,38 @@ export function TabsDemo() {
         { id: "done", label: "טופלו", content: <p className="text-ink-muted">התוכן של הלשונית השלישית.</p> },
       ]}
     />
+  );
+}
+
+/** פעולת דמה: מחכה רגע, ומצליחה או נכשלת לפי הבקשה. בלי שרת. */
+function fakeAction(ok: boolean): Promise<ActionOutcome> {
+  return new Promise((resolve) => {
+    setTimeout(() => resolve(ok ? { ok: true } : { ok: false, message: "הסכום גבוה מהתקרה. הקלד סכום עד 10,000 ₪." }), 700);
+  });
+}
+
+export function ActionDemo() {
+  const { run, pending, error, clearError } = useAction("ההגדרה נשמרה");
+  return (
+    <div className="flex max-w-prose flex-col gap-3">
+      <div className="flex flex-wrap gap-2">
+        <Button variant="primary" loading={pending} onClick={() => run(() => fakeAction(true))}>
+          שמירה שמצליחה
+        </Button>
+        <Button loading={pending} onClick={() => run(() => fakeAction(false))}>
+          שמירה שנכשלת
+        </Button>
+        {error ? (
+          <Button variant="ghost" onClick={clearError}>
+            ניקוי
+          </Button>
+        ) : null}
+      </div>
+      {error ? (
+        <Notice tone="danger" role="alert">
+          {error}
+        </Notice>
+      ) : null}
+    </div>
   );
 }

@@ -1,12 +1,12 @@
 import { ROLE_LABELS } from "@/lib/auth/roles";
 import { formatDate } from "@/lib/format";
-import { Badge, ButtonLink, EmptyState, Page, Section } from "@/ui";
+import { BackLink, Badge, ButtonLink, EmptyState, Notice, Page, Section } from "@/ui";
 import { SettingsIcon } from "@/ui/icons";
 import { storeLabel } from "../domain/stores";
 import { sortUsers } from "../domain/users";
 import type { AppUserRow, EmployeeRow, PendingAccount, StoreRow } from "../types";
 import type { Option, SaveAction } from "./form-parts";
-import { BackLink, Lede, Notice, RowLink, RowList } from "./parts";
+import { Lede, RowLink, RowList } from "./parts";
 import { UserForm, UserStatus } from "./user-form";
 
 function storeOptions(stores: StoreRow[]): Option[] {

@@ -2,12 +2,11 @@
 
 import { useState } from "react";
 import { formatDate, formatShekel } from "@/lib/format";
-import { Button, Dialog, Field, Input, Select } from "@/ui";
+import { Button, Dialog, Field, Input, Notice, Select } from "@/ui";
 import { MoreIcon } from "@/ui/icons";
 import { addManualCheck, cancelCheck, deferCheck, markCheckCleared, restoreCheck, setCheckNote } from "../actions";
 import type { CheckView, SupplierOption } from "../types";
-import { Notice } from "./parts";
-import { useAction } from "./use-action";
+import { useAction } from "@/lib/use-action";
 
 type Mode = "menu" | "defer" | "note" | "cancel";
 
@@ -90,7 +89,7 @@ export function CheckActions({ check }: { check: CheckView }) {
                 {check.notes ? "עריכת ההערה" : "הוספת הערה"}
               </Button>
               {check.state === "open" || check.state === "paid" ? (
-                <Button block variant="ghost" className="text-danger hover:text-danger" onClick={() => setMode("cancel")}>
+                <Button block variant="danger-quiet" onClick={() => setMode("cancel")}>
                   ביטול השיק
                 </Button>
               ) : null}

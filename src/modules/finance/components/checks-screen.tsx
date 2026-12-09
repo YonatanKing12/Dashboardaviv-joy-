@@ -1,9 +1,9 @@
 import { formatDate } from "@/lib/format";
-import { Badge, ButtonLink, EmptyState, Page } from "@/ui";
+import { Badge, ButtonLink, EmptyState, Money, Page, Pager } from "@/ui";
 import { FinanceIcon } from "@/ui/icons";
 import type { ChecksScreenData, CheckView } from "../types";
 import { AddCheck, CheckActions } from "./check-actions";
-import { checksLabel, DateRange, FinanceNav, Money, Pager, ViewLinks, weekdayName } from "./parts";
+import { checksLabel, DateRange, FinanceNav, ViewLinks, weekdayName } from "./parts";
 
 function CheckItem({ check, today }: { check: CheckView; today: string }) {
   return (

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { cx } from "@/lib/cx";
 import { formatPercent, formatShekel } from "@/lib/format";
-import { Badge } from "@/ui";
+import { Badge, Notice } from "@/ui";
 import { ADJUSTMENT_LABELS, type PayrollBreakdown } from "../domain/payroll";
 import { formatMetric } from "./display";
 import { TierLadder } from "./goal-bar";
@@ -141,9 +141,9 @@ export function Breakdown({
       ) : null}
 
       {result.warnings.map((warning) => (
-        <p key={warning} className="rounded-md bg-warning-soft px-3.5 py-2.5 text-sm text-warning">
+        <Notice key={warning}>
           {warning}
-        </p>
+        </Notice>
       ))}
     </div>
   );

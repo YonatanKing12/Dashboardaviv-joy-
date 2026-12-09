@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import { cx } from "@/lib/cx";
@@ -318,14 +317,5 @@ function LineDetails({ line, offers, onClose }: { line: SuggestionLine | null; o
         </div>
       ) : null}
     </Dialog>
-  );
-}
-
-/** קישור חזרה מעל הצעת ההזמנה. */
-export function BackLink({ href, children }: { href: string; children: string }) {
-  return (
-    <Link href={href} className="inline-flex min-h-touch items-center self-start text-sm text-ink-muted underline underline-offset-4 hover:text-ink print:hidden">
-      {children}
-    </Link>
   );
 }

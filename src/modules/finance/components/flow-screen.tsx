@@ -1,8 +1,8 @@
 import { formatDate, formatShekel } from "@/lib/format";
-import { EmptyState, Page, Section, Stat, StatGroup } from "@/ui";
+import { EmptyState, Money, Page, Section, Stat, StatGroup } from "@/ui";
 import { FinanceIcon } from "@/ui/icons";
 import type { CheckFlowData } from "../types";
-import { checksLabel, DateRange, FinanceNav, Money, weekdayName } from "./parts";
+import { checksLabel, DateRange, FinanceNav, weekdayName } from "./parts";
 
 /** תזרים השיקים לשלושים הימים הקרובים: שבוע בשבוע, ובכל שבוע הימים שיוצא בהם שיק. */
 export function FlowScreen({ data, base }: { data: CheckFlowData; base: string }) {

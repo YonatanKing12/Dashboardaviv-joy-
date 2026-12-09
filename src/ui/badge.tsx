@@ -15,7 +15,8 @@ export function Badge({ tone = "neutral", children, className }: { tone?: BadgeT
   return (
     <span
       className={cx(
-        "inline-flex items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium",
+        // תג בתוך תא מספרי לא יורש את הגופן והריווח הצפוף של המספרים.
+        "inline-flex items-center whitespace-nowrap rounded-full px-2.5 py-0.5 font-sans text-xs font-medium [word-spacing:normal]",
         TONES[tone],
         className,
       )}

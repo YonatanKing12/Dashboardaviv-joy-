@@ -53,7 +53,6 @@ export function StockScreen({ snapshot, summary, unmatched, modelLabels, branche
   const knownIds = new Set(branchColumns.map((b) => b.id));
   const hasOther = [...usedBranchIds].some((id) => !knownIds.has(id));
   const stale = snapshot.ageDays > STALE_AFTER_DAYS;
-  const branchName = (id: number) => branches.find((b) => b.id === id)?.name ?? "מחסן אחר";
 
   const estimatedCell = (value: number | undefined) =>
     value === undefined ? <span className="text-ink-faint">אין</span> : <bdi className={value < 0 ? "text-danger" : undefined}>{formatNumber(value)}</bdi>;
@@ -76,6 +75,8 @@ export function StockScreen({ snapshot, summary, unmatched, modelLabels, branche
         header: branch.name,
         numeric: true,
         cell: (row) => estimatedCell(row.byStore.find((s) => s.storeId === branch.id)?.estimated),
+        // בטלפון מוצגים רק הסניפים שיש בהם מלאי של הדגם.
+        skipWhen: (row) => !row.byStore.some((s) => s.storeId === branch.id),
       }),
     ),
     ...(hasOther
@@ -88,6 +89,7 @@ export function StockScreen({ snapshot, summary, unmatched, modelLabels, branche
               const rest = row.byStore.filter((s) => !knownIds.has(s.storeId));
               return estimatedCell(rest.length ? rest.reduce((sum, s) => sum + s.estimated, 0) : undefined);
             },
+            skipWhen: (row: StockModelRow) => !row.byStore.some((s) => !knownIds.has(s.storeId)),
           } satisfies DataListColumn<StockModelRow>,
         ]
       : []),
@@ -95,6 +97,7 @@ export function StockScreen({ snapshot, summary, unmatched, modelLabels, branche
       key: "total",
       header: "סה\"כ",
       numeric: true,
+      lead: true,
       cell: (row) => <bdi className={row.estimated < 0 ? "font-bold text-danger" : "font-bold"}>{formatNumber(row.estimated)}</bdi>,
     },
   ];
@@ -169,31 +172,7 @@ export function StockScreen({ snapshot, summary, unmatched, modelLabels, branche
       ) : null}
 
       <Section title="לפי דגם וסניף">
-        {/* טלפון: שורה לדגם עם הסה"כ, ומתחתיה הסניפים שיש בהם מלאי */}
-        <ul className="flex flex-col md:hidden" aria-label="מלאי סלקום לפי דגם וסניף">
-          {summary.rows.map((row) => (
-            <li key={row.id} className="flex flex-col gap-1 border-b border-line py-3 last:border-b-0">
-              <div className="flex items-baseline justify-between gap-4">
-                <span className="min-w-0 break-words font-medium text-ink">{(row.modelKey && modelLabels[row.modelKey]) || row.itemName}</span>
-                <bdi className={row.estimated < 0 ? "num shrink-0 font-bold text-danger" : "num shrink-0 font-bold text-ink"}>
-                  {formatNumber(row.estimated)}
-                </bdi>
-              </div>
-              <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-ink-muted">
-                {row.byStore.map((cell) => (
-                  <span key={cell.storeId}>
-                    {branchName(cell.storeId)}{" "}
-                    <bdi className={cell.estimated < 0 ? "num font-medium text-danger" : "num text-ink"}>{formatNumber(cell.estimated)}</bdi>
-                  </span>
-                ))}
-                {row.modelKey === null ? <Badge tone="warning">לא מזוהה</Badge> : null}
-              </p>
-            </li>
-          ))}
-        </ul>
-        <div className="hidden md:block">
-          <DataList caption="מלאי סלקום לפי דגם וסניף" columns={columns} rows={summary.rows} rowKey={(row) => row.id} />
-        </div>
+        <DataList compact caption="מלאי סלקום לפי דגם וסניף" columns={columns} rows={summary.rows} rowKey={(row) => row.id} />
       </Section>
 
       {isOwner ? (

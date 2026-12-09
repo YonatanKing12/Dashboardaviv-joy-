@@ -1,4 +1,4 @@
-import { EmptyState, Section } from "@/ui";
+import { EmptyState, Notice, Section } from "@/ui";
 import { CellcomIcon } from "@/ui/icons";
 import type { RecordSaleResult } from "../actions";
 import type { SaleInput } from "../domain/sale";
@@ -37,9 +37,9 @@ export function AgentSaleScreen({ ready, today, models, todaySales, loadError, s
     <div className="flex w-full max-w-prose flex-col gap-10">
       <Section title="מכירת סלקום חדשה">
         {models.length === 0 ? (
-          <p className="rounded-md bg-warning-soft px-4 py-3 text-sm text-warning">
+          <Notice>
             עוד לא הוגדרו דגמים לטופס. בינתיים אפשר לבחור &quot;אחר&quot; ולכתוב איזה מכשיר נמכר.
-          </p>
+          </Notice>
         ) : null}
         <SaleForm models={models} today={today} submit={submit} />
       </Section>

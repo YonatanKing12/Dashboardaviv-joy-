@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { requireModule } from "@/lib/auth";
-import { Page } from "@/ui";
+import { BackLink, Page } from "@/ui";
 import { recordSale } from "@/modules/cellcom/actions";
 import { AgentSaleScreen } from "@/modules/cellcom/components/agent-sale-screen";
 import { getAgentSaleScreen } from "@/modules/cellcom/queries";
@@ -17,6 +17,8 @@ export default async function PortalCellcomPage() {
 
   return (
     <Page>
+      {/* לסוכן אין ניווט ראשי (יש לו יעד אחד), ולכן זו הדרך חזרה לאזור האישי. */}
+      <BackLink href="/portal">האזור שלי</BackLink>
       <AgentSaleScreen {...screen} submit={recordSale} />
     </Page>
   );
