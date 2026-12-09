@@ -197,7 +197,7 @@ export function AddCheck({ suppliers, today }: { suppliers: SupplierOption[]; to
             </Select>
           </Field>
           {supplier === "other" ? (
-            <Field label="שם המוטב" hint="שיק בלי ספק מקושר לא נספר ביתרה של אף ספק.">
+            <Field label="שם המוטב">
               <Input value={partyName} onChange={(e) => setPartyName(e.target.value)} maxLength={200} autoComplete="off" />
             </Field>
           ) : null}
