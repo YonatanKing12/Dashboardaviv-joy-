@@ -1,20 +1,25 @@
 import type { Metadata } from "next";
 import { requireModule } from "@/lib/auth";
-import { EmptyState, Page } from "@/ui";
-import { SettingsIcon } from "@/ui/icons";
+import { SettingsHome } from "@/modules/settings/components/home";
+import { summarizeDataStatus } from "@/modules/settings/domain/data-status";
+import { buildAreas, buildAttention } from "@/modules/settings/domain/overview";
+import { getDataStatus, getStores, getUsers } from "@/modules/settings/queries";
 
 export const metadata: Metadata = { title: "הגדרות" };
 
-/** שלד. התוכן נבנה ב-src/modules/settings ומורכב כאן. */
 export default async function SettingsPage() {
   await requireModule("settings");
+  const [users, stores, status] = await Promise.all([getUsers(), getStores(), getDataStatus()]);
+
+  // קריאה שנכשלה לא מפילה את העמוד: האזור שלה מוצג בלי משפט מצב, והקישור אליו עובד.
+  const summary = status.ok ? summarizeDataStatus(status.data, new Date()) : null;
+  const storeRows = stores.ok ? stores.data : null;
 
   return (
-    <Page>
-      <EmptyState icon={<SettingsIcon />} title="ההגדרות עוד לא נבנו">
-        <p>כאן ינוהלו העובדים, הסניפים, המחסנים, כללי הבונוס והמשתמשים.</p>
-        <p>עד שהמסך ייבנה, משתמשים ותפקידים מוגדרים ישירות במסד הנתונים.</p>
-      </EmptyState>
-    </Page>
+    <SettingsHome
+      basePath="/settings"
+      attention={buildAttention(storeRows, summary)}
+      areas={buildAreas({ users: users.ok ? users.data : null, stores: storeRows, status: summary })}
+    />
   );
 }
