@@ -1,0 +1,11 @@
+# Supabase: הגדרות הפרויקט של Compass.
+# ההחלטה החשובה כאן היא [api].schemas: רק app ו-mart נחשפים ל-API.
+# raw ו-core אינם נגישים דרך PostgREST בכלל, ו-public אינו בשימוש.
+# בפרויקט המתארח יש לקבוע את אותו ערך ב-Settings → API → Exposed schemas.
+project_id = "compass"
+
+[api]
+enabled = true
+schemas = ["app", "mart"]
+extra_search_path = ["app", "mart"]
+max_rows = 1000
