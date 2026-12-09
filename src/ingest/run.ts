@@ -161,12 +161,17 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
   let coreTouched = false;
   let degraded = false; // משהו חסר או נדחה: הריצה תסתיים כ-partial
 
-  await db.failStaleRuns(STALE_RUN_MINUTES);
-  if (await db.hasRunningRun()) {
+  // פעולה אחת במסד: סוגרת ריצה שנקטעה, ופותחת ריצה רק אם אין ריצה פעילה אחרת.
+  const opened = await db.startRun({
+    trigger: options.trigger,
+    from: window.from,
+    to: window.to,
+    staleAfterMinutes: STALE_RUN_MINUTES,
+  });
+  if (opened === null) {
     return { ...summary, status: "busy", notes: ["ריצה אחרת של הצינור פעילה כרגע"], durationMs: clock() - startedAt };
   }
-
-  const runId = await db.startRun({ trigger: options.trigger, from: window.from, to: window.to });
+  const runId = opened;
   summary.runId = runId;
 
   const outOfTime = () => clock() - startedAt > budgetMs;

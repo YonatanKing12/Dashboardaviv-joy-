@@ -1,5 +1,6 @@
 /**
- * ממשק הכתיבה של הצינור. המימוש האמיתי ב-supabase.ts; הבדיקות רצות מול MemoryDb.
+ * ממשק הכתיבה של הצינור. המימוש האמיתי ב-supabase.ts, מעל הפונקציות שבסכמה ingest
+ * (supabase/migrations/20261209000020_ingest_api.sql); הבדיקות רצות מול MemoryDb.
  * כל מה שהצינור עושה במסד עובר דרך הממשק הזה, כדי שהתזמור ייבדק בלי מסד.
  */
 import type { FileKind } from "../file-kinds";
@@ -54,16 +55,18 @@ export type DayReplaceResult = { written: number; removed: number };
 
 export interface IngestDb {
   // ── ריצות ──
-  /** מסמן כנכשלת כל ריצה שנשארה "רצה" יותר מ-olderThanMinutes (ריצה שנקטעה). */
-  failStaleRuns(olderThanMinutes: number): Promise<number>;
-  hasRunningRun(): Promise<boolean>;
-  startRun(input: { trigger: RunTrigger; from: string; to: string }): Promise<number>;
+  /**
+   * פותח ריצה, בפעולה אחת: ריצה שנשארה "רצה" יותר מ-staleAfterMinutes (ריצה שנקטעה)
+   * נסגרת כנכשלת, ואם ריצה אחרת עדיין פעילה מוחזר null ולא נפתחת ריצה. הבדיקה
+   * והפתיחה הן פעולה אחת כדי ששתי קריאות בו זמנית לא יפתחו שתיהן ריצה.
+   */
+  startRun(input: { trigger: RunTrigger; from: string; to: string; staleAfterMinutes: number }): Promise<number | null>;
   finishRun(runId: number, outcome: RunOutcome): Promise<void>;
 
   // ── raw ──
   /** קבצים שכבר נחתו, מתאריך נתון והלאה. */
   listLandedFiles(fromDate: string): Promise<LandedFile[]>;
-  /** raw.begin_file(): פותח קובץ ומוחק את הקודם לאותו סוג ותאריך. */
+  /** פותח קובץ ומוחק את הקודם לאותו סוג ותאריך. הריצה חייבת להיות פעילה. */
   beginFile(input: {
     runId: number;
     kind: FileKind;
@@ -97,15 +100,19 @@ export interface IngestDb {
   upsertEmployees(links: readonly EmployeeLink[], inserts: readonly EmployeeInsert[]): Promise<number>;
 
   // ── core: עובדות (החלפת יום שלם) ──
-  /** כותב את שורות היום ומוחק שורות של אותו יום שאינן מהריצה הזו. */
+  /**
+   * מחליף את היום בפעולה אחת: שורות היום נמחקות והחדשות נכנסות, ומי שקורא באמצע
+   * רואה את היום הישן או את החדש. `rows` ריק נדחה: יום ריק לא מוחק יום קיים.
+   * `removed` = שורות ישנות שאינן בקובץ החדש.
+   */
   replaceSalesDay(date: string, rows: readonly SalesDailyCoreRow[], runId: number): Promise<DayReplaceResult>;
   replaceSaleLinesDay(date: string, rows: readonly SaleLineCoreRow[], runId: number): Promise<DayReplaceResult>;
 
   // ── mart ותחזוקה ──
-  /** mart.refresh_all(p_since). מחזיר את פירוט השלבים שהפונקציה מחזירה. */
+  /** מרענן את mart מהתאריך הנתון. מחזיר את פירוט השלבים של mart.refresh_all. */
   refreshMart(since: string | null): Promise<unknown>;
-  /** mart.refresh_data_status(): אחרי שהריצה נסגרה, כדי שהמסכים יראו את מצבה הסופי. */
+  /** מעדכן את mart.data_status. נקרא אחרי שהריצה נסגרה, כדי שהמסכים יראו את מצבה הסופי. */
   refreshDataStatus(): Promise<void>;
-  /** raw.purge_expired(). מחזיר כמה קבצים נמחקו. */
+  /** מוחק מ-raw קבצים שעברו את תקופת השמירה. מחזיר כמה קבצים נמחקו. */
   purgeExpired(): Promise<number>;
 }

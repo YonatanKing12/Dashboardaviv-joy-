@@ -1,34 +1,33 @@
 /**
- * הכותב האמיתי: מימוש IngestDb מעל לקוח Supabase.
+ * הכותב האמיתי: מימוש IngestDb מעל הפונקציות שבסכמה ingest
+ * (supabase/migrations/20261209000020_ingest_api.sql).
+ *
+ * raw ו-core אינם חשופים ל-API, ולכן אין כאן אף גישה ישירה לטבלה. כל פעולה היא
+ * קריאת rpc אחת לפונקציה שרק תפקיד השירות רשאי להריץ, והפונקציה עושה פעולה שלמה
+ * בטרנזקציה אחת. שמות הפרמטרים (p_...) והמפתחות ב-jsonb הם החוזה מול ההגירה:
+ * שינוי בצד אחד מחייב שינוי בשני. db/supabase.pg.test.ts בודק את החוזה מול Postgres.
  *
  * הלקוח מגיע כפרמטר. הקובץ הזה אינו מייבא את לקוח השירות: רק הנתיב ב-
  * src/app/api/cron רשאי ליצור אותו (כלל ESLint), והוא מעביר אותו לכאן.
  *
- * ⚠ לא הורץ מול מסד. שלושה דברים שצריך לדעת:
- *   1. raw ו-core אינם חשופים ל-PostgREST (supabase/config.toml: schemas = app, mart).
- *      כל קריאה כאן ל-schema("raw") ול-schema("core") תיכשל עד שהסכמות ייחשפו
- *      לתפקיד השירות, או עד שייכתבו פונקציות עוטפות בסכמה חשופה. ראו README.md.
- *   2. החלפת יום היא upsert ואחריו מחיקה של שורות ישנות, בשתי קריאות ולא בטרנזקציה
- *      אחת. באמצע עלולות להופיע לרגע שורות עודפות; אף פעם לא חסרות. טרנזקציה אמיתית
- *      דורשת פונקציה במסד.
- *   3. PostgREST מחזיר עד 1,000 שורות בקריאה (max_rows), ולכן כל קריאת רשימה מדפדפת.
+ * אצוות: קובץ יכול להיות כמה מגה, ולכן שורות raw וישויות אב נשלחות בכמה קריאות.
+ * החלפת יום נשלחת תמיד בקריאה אחת, כי זה מה שהופך אותה לפעולה אחת במסד.
+ * כל הקריאות מחזירות ערך jsonb אחד ולא שורות, ולכן מגבלת 1,000 השורות של ה-API
+ * (max_rows) אינה חלה עליהן.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { FileKind } from "../file-kinds";
 import type { ExistingEmployee, ExistingStore, ProductCostRow } from "../resolve";
-import type { CostKind } from "../types";
+import type { CostKind, RawLine } from "../types";
 import type { DayReplaceResult, IngestDb, LandedFile } from "./port";
 
-const PAGE = 1000;
-const WRITE_BATCH = 500;
-const RAW_BATCH = 1000;
-const IN_LIST = 200;
-
-type QueryError = { message: string } | null;
-
-function check(error: QueryError, what: string): void {
-  if (error) throw new Error(`${what}: ${error.message}`);
-}
+/** כמה שורות של ישות אב בקריאה אחת. */
+const MASTER_BATCH = 2000;
+/** שורות raw בקריאה אחת: עד מספר השורות הזה, ועד בערך הגודל הזה בתווים. */
+const RAW_BATCH_LINES = 2000;
+const RAW_BATCH_CHARS = 1_000_000;
+/** כמה מזהי מוצר בקריאת עלויות אחת. */
+const COST_BATCH = 5000;
 
 function chunks<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
@@ -36,98 +35,76 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
   return out;
 }
 
-/** קורא את כל העמודים של שאילתה. הבנאי מקבל טווח ומחזיר את הקריאה. */
-async function readAll<Row>(
-  what: string,
-  page: (from: number, to: number) => PromiseLike<{ data: unknown; error: QueryError }>,
-): Promise<Row[]> {
-  const out: Row[] = [];
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await page(from, from + PAGE - 1);
-    check(error, what);
-    const rows = (data ?? []) as Row[];
-    out.push(...rows);
-    if (rows.length < PAGE) return out;
+/** מחלק שורות raw לאצוות לפי מספר שורות וגם לפי גודל, כדי שקריאה אחת לא תתנפח. */
+export function rawLineBatches(lines: readonly RawLine[]): RawLine[][] {
+  const out: RawLine[][] = [];
+  let batch: RawLine[] = [];
+  let chars = 0;
+  for (const line of lines) {
+    const size = line.fields.reduce((n, f) => n + f.length + 3, 24);
+    if (batch.length > 0 && (batch.length >= RAW_BATCH_LINES || chars + size > RAW_BATCH_CHARS)) {
+      out.push(batch);
+      batch = [];
+      chars = 0;
+    }
+    batch.push(line);
+    chars += size;
   }
+  if (batch.length > 0) out.push(batch);
+  return out;
 }
 
 export function createSupabaseIngestDb(client: SupabaseClient): IngestDb {
-  const raw = () => client.schema("raw");
-  const core = () => client.schema("core");
-  const mart = () => client.schema("mart");
-  const now = () => new Date().toISOString();
+  /** קריאה לפונקציה בסכמה ingest. שגיאה נזרקת עם שם הפונקציה. */
+  async function call<T>(fn: string, args: Record<string, unknown> = {}): Promise<T> {
+    const { data, error } = await client.schema("ingest").rpc(fn, args);
+    if (error) throw new Error(`ingest.${fn}: ${error.message}`);
+    return data as T;
+  }
 
-  async function replaceDay(
-    table: "sales_daily" | "sale_lines",
-    onConflict: string,
-    date: string,
+  /** שולח רשימה באצוות לפונקציה שמחזירה כמה שורות נכתבו, ומסכם. */
+  async function writeBatches(
+    fn: string,
     rows: readonly object[],
-    runId: number,
-    extra: Record<string, string> = {},
-  ): Promise<DayReplaceResult> {
-    const stamp = now();
-    for (const batch of chunks(rows, WRITE_BATCH)) {
-      const payload = batch.map((row) => ({ ...row, ...extra, ingest_run_id: runId, updated_at: stamp }));
-      const { error } = await core().from(table).upsert(payload, { onConflict });
-      check(error, `כתיבה ל-core.${table}`);
+    extra: Record<string, unknown> = {},
+  ): Promise<number> {
+    let written = 0;
+    for (const batch of chunks(rows, MASTER_BATCH)) {
+      written += Number(await call<number>(fn, { p_rows: batch, ...extra }));
     }
-    // שורות של אותו יום שלא נכתבו בריצה הזו כבר אינן בקובץ: מוחקים אותן.
-    const { error, count } = await core()
-      .from(table)
-      .delete({ count: "exact" })
-      .eq("sale_date", date)
-      .or(`ingest_run_id.is.null,ingest_run_id.neq.${runId}`);
-    check(error, `מחיקת שורות ישנות מ-core.${table}`);
-    return { written: rows.length, removed: count ?? 0 };
+    return written;
+  }
+
+  async function replaceDay(fn: string, date: string, rows: readonly object[], runId: number): Promise<DayReplaceResult> {
+    const result = await call<{ written: number; removed: number }>(fn, { p_run_id: runId, p_date: date, p_rows: rows });
+    return { written: Number(result.written), removed: Number(result.removed) };
   }
 
   return {
     // ── ריצות ──
-    async failStaleRuns(olderThanMinutes) {
-      const cutoff = new Date(Date.now() - olderThanMinutes * 60_000).toISOString();
-      const { data, error } = await raw()
-        .from("ingest_runs")
-        .update({ status: "failed", finished_at: now(), error_message: "הריצה נקטעה לפני שהסתיימה" })
-        .eq("status", "running")
-        .lt("started_at", cutoff)
-        .select("id");
-      check(error, "סגירת ריצות שנקטעו");
-      return (data ?? []).length;
-    },
-
-    async hasRunningRun() {
-      const { data, error } = await raw().from("ingest_runs").select("id").eq("status", "running").limit(1);
-      check(error, "בדיקת ריצה פעילה");
-      return (data ?? []).length > 0;
-    },
-
-    async startRun({ trigger, from, to }) {
-      const { data, error } = await raw()
-        .from("ingest_runs")
-        .insert({ trigger_source: trigger, business_date_from: from, business_date_to: to })
-        .select("id")
-        .single();
-      check(error, "פתיחת ריצה");
-      return Number((data as { id: number | string }).id);
+    async startRun({ trigger, from, to, staleAfterMinutes }) {
+      const id = await call<number | string | null>("start_run", {
+        p_trigger: trigger,
+        p_from: from,
+        p_to: to,
+        p_stale_minutes: staleAfterMinutes,
+      });
+      return id === null ? null : Number(id);
     },
 
     async finishRun(runId, outcome) {
-      const { error } = await raw()
-        .from("ingest_runs")
-        .update({
-          status: outcome.status,
-          finished_at: now(),
-          files_expected: outcome.filesExpected,
-          files_pulled: outcome.filesPulled,
-          rows_raw: outcome.rowsRaw,
-          rows_core: outcome.rowsCore,
-          rows_failed: outcome.rowsFailed,
-          failed_step: outcome.failedStep,
-          error_message: outcome.errorMessage,
-          steps: outcome.steps,
-        })
-        .eq("id", runId);
-      check(error, "סגירת ריצה");
+      await call<null>("finish_run", {
+        p_run_id: runId,
+        p_status: outcome.status,
+        p_files_expected: outcome.filesExpected,
+        p_files_pulled: outcome.filesPulled,
+        p_rows_raw: outcome.rowsRaw,
+        p_rows_core: outcome.rowsCore,
+        p_rows_failed: outcome.rowsFailed,
+        p_failed_step: outcome.failedStep,
+        p_error_message: outcome.errorMessage,
+        p_steps: outcome.steps,
+      });
     },
 
     // ── raw ──
@@ -140,14 +117,7 @@ export function createSupabaseIngestDb(client: SupabaseClient): IngestDb {
         parse_status: LandedFile["parseStatus"];
         rows_failed: number | null;
       };
-      const rows = await readAll<Row>("קריאת הקבצים שנחתו", (from, to) =>
-        raw()
-          .from("files")
-          .select("kind, business_date, sha256, size_bytes, parse_status, rows_failed")
-          .gte("business_date", fromDate)
-          .order("id")
-          .range(from, to),
-      );
+      const rows = await call<Row[]>("landed_files", { p_from: fromDate });
       return rows.map((r) => ({
         kind: r.kind as FileKind,
         businessDate: r.business_date,
@@ -159,7 +129,7 @@ export function createSupabaseIngestDb(client: SupabaseClient): IngestDb {
     },
 
     async beginFile({ runId, kind, fileName, businessDate, sha256, sizeBytes }) {
-      const { data, error } = await raw().rpc("begin_file", {
+      const row = await call<{ file_id: number | string | null; store_lines: boolean } | null>("begin_file", {
         p_run_id: runId,
         p_kind: kind,
         p_file_name: fileName,
@@ -167,109 +137,76 @@ export function createSupabaseIngestDb(client: SupabaseClient): IngestDb {
         p_sha256: sha256,
         p_size_bytes: sizeBytes,
       });
-      check(error, `raw.begin_file (${fileName})`);
-      const row = (Array.isArray(data) ? data[0] : data) as { file_id: number | string; store_lines: boolean } | null;
       if (!row || row.file_id === null || row.file_id === undefined) {
-        throw new Error(`raw.begin_file (${fileName}): לא הוחזר מזהה קובץ`);
+        throw new Error(`ingest.begin_file (${fileName}): לא הוחזר מזהה קובץ`);
       }
       return { fileId: Number(row.file_id), storeLines: row.store_lines === true };
     },
 
     async insertFileLines(fileId, lines) {
-      for (const batch of chunks(lines, RAW_BATCH)) {
-        const payload = batch.map((l) => ({ file_id: fileId, line_no: l.lineNo, fields: l.fields }));
-        const { error } = await raw().from("file_lines").insert(payload);
-        check(error, "כתיבה ל-raw.file_lines");
+      for (const batch of rawLineBatches(lines)) {
+        await call<number>("add_file_lines", {
+          p_file_id: fileId,
+          p_lines: batch.map((l) => ({ line_no: l.lineNo, fields: l.fields })),
+        });
       }
     },
 
     async insertParseErrors(fileId, issues) {
-      for (const batch of chunks(issues, RAW_BATCH)) {
-        const payload = batch.map((i) => ({
-          file_id: fileId,
+      if (issues.length === 0) return;
+      await call<number>("add_parse_errors", {
+        p_file_id: fileId,
+        p_issues: issues.map((i) => ({
           line_no: i.lineNo,
           reason: i.severity === "warning" ? `אזהרה: ${i.reason}` : i.reason,
-        }));
-        const { error } = await raw().from("parse_errors").insert(payload);
-        check(error, "כתיבה ל-raw.parse_errors");
-      }
+        })),
+      });
     },
 
     async finishFile(fileId, outcome) {
-      const { error } = await raw()
-        .from("files")
-        .update({
-          line_count: outcome.lineCount,
-          parse_status: outcome.parseStatus,
-          rows_parsed: outcome.rowsParsed,
-          rows_failed: outcome.rowsFailed,
-          error_message: outcome.errorMessage,
-        })
-        .eq("id", fileId);
-      check(error, "עדכון מצב קובץ");
+      await call<null>("finish_file", {
+        p_file_id: fileId,
+        p_line_count: outcome.lineCount,
+        p_parse_status: outcome.parseStatus,
+        p_rows_parsed: outcome.rowsParsed,
+        p_rows_failed: outcome.rowsFailed,
+        p_error_message: outcome.errorMessage,
+      });
     },
 
     // ── קריאת מפות ──
     async loadStores() {
       type Row = { id: number; comax_code: number; comax_store_id: number | null };
-      const rows = await readAll<Row>("קריאת מחסנים", (from, to) =>
-        core().from("stores").select("id, comax_code, comax_store_id").order("id").range(from, to),
-      );
+      const rows = await call<Row[]>("lookup", { p_what: "stores" });
       return rows.map((r): ExistingStore => ({ id: r.id, comaxCode: r.comax_code, comaxStoreId: r.comax_store_id }));
     },
 
     async loadEmployees() {
       type Row = { id: number; comax_agent_id: number | null; comax_agent_code: string | null };
-      const rows = await readAll<Row>("קריאת עובדים", (from, to) =>
-        core().from("employees").select("id, comax_agent_id, comax_agent_code").order("id").range(from, to),
-      );
+      const rows = await call<Row[]>("lookup", { p_what: "employees" });
       return rows.map(
         (r): ExistingEmployee => ({ id: r.id, comaxAgentId: r.comax_agent_id, comaxAgentCode: r.comax_agent_code }),
       );
     },
 
     async loadProductIds() {
-      type Row = { id: number; comax_item_id: number };
-      const rows = await readAll<Row>("קריאת מוצרים", (from, to) =>
-        core()
-          .from("products")
-          .select("id, comax_item_id")
-          .not("comax_item_id", "is", null)
-          .order("id")
-          .range(from, to),
-      );
+      const rows = await call<{ id: number; comax_item_id: number }[]>("lookup", { p_what: "products" });
       return new Map(rows.map((r) => [r.comax_item_id, r.id]));
     },
 
     async loadDepartmentIds() {
-      const rows = await readAll<{ comax_id: number }>("קריאת מחלקות", (from, to) =>
-        core().from("departments").select("comax_id").order("comax_id").range(from, to),
-      );
-      return new Set(rows.map((r) => r.comax_id));
+      return new Set(await call<number[]>("lookup", { p_what: "departments" }));
     },
 
     async loadProductGroupIds() {
-      const rows = await readAll<{ comax_id: number }>("קריאת קבוצות", (from, to) =>
-        core().from("product_groups").select("comax_id").order("comax_id").range(from, to),
-      );
-      return new Set(rows.map((r) => r.comax_id));
+      return new Set(await call<number[]>("lookup", { p_what: "product_groups" }));
     },
 
     async loadProductCosts(productIds, onDate) {
       type Row = { product_id: number; cost_kind: CostKind; valid_from: string; unit_cost: number | string };
       const out: ProductCostRow[] = [];
-      for (const ids of chunks(productIds, IN_LIST)) {
-        const rows = await readAll<Row>("קריאת עלויות", (from, to) =>
-          core()
-            .from("product_costs")
-            .select("product_id, cost_kind, valid_from, unit_cost")
-            .in("product_id", ids)
-            .lte("valid_from", onDate)
-            .order("product_id")
-            .order("cost_kind")
-            .order("valid_from")
-            .range(from, to),
-        );
+      for (const ids of chunks(productIds, COST_BATCH)) {
+        const rows = await call<Row[]>("product_costs", { p_product_ids: ids, p_on: onDate });
         for (const r of rows) {
           out.push({
             productId: r.product_id,
@@ -283,105 +220,61 @@ export function createSupabaseIngestDb(client: SupabaseClient): IngestDb {
     },
 
     // ── core: ישויות אב ──
-    async upsertDepartments(rows) {
-      const stamp = now();
-      for (const batch of chunks(rows, WRITE_BATCH)) {
-        const payload = batch.map((r) => ({ comax_id: r.comaxId, name: r.name, updated_at: stamp }));
-        const { error } = await core().from("departments").upsert(payload, { onConflict: "comax_id" });
-        check(error, "כתיבה ל-core.departments");
-      }
-      return rows.length;
+    upsertDepartments(rows) {
+      return writeBatches(
+        "upsert_departments",
+        rows.map((r) => ({ comax_id: r.comaxId, name: r.name })),
+      );
     },
 
-    async upsertProductGroups(rows) {
-      const stamp = now();
-      for (const batch of chunks(rows, WRITE_BATCH)) {
-        const payload = batch.map((r) => ({
-          comax_id: r.comaxId,
-          display_code: r.displayCode,
-          name: r.name,
-          updated_at: stamp,
-        }));
-        const { error } = await core().from("product_groups").upsert(payload, { onConflict: "comax_id" });
-        check(error, "כתיבה ל-core.product_groups");
-      }
-      return rows.length;
+    upsertProductGroups(rows) {
+      return writeBatches(
+        "upsert_product_groups",
+        rows.map((r) => ({ comax_id: r.comaxId, display_code: r.displayCode, name: r.name })),
+      );
     },
 
-    async upsertProducts(regular, pseudo) {
-      for (const batch of chunks(regular, WRITE_BATCH)) {
-        const { error } = await core().from("products").upsert(batch, { onConflict: "comax_item_id" });
-        check(error, "כתיבה ל-core.products");
-      }
-      for (const batch of chunks(pseudo, WRITE_BATCH)) {
-        const payload = batch.map((r) => ({ ...r, is_pseudo: true }));
-        const { error } = await core().from("products").upsert(payload, { onConflict: "comax_item_id" });
-        check(error, "כתיבה ל-core.products (פריטים חשבונאיים)");
-      }
-      return regular.length + pseudo.length;
+    upsertProducts(regular, pseudo) {
+      // is_pseudo נשלח רק לפריטים חשבונאיים. שורה בלי הדגל לא מבטלת סימון קיים במסד.
+      const payload = [...regular, ...pseudo.map((r) => ({ ...r, is_pseudo: true }))];
+      return writeBatches("upsert_products", payload, { p_only_new: false });
     },
 
-    async ensureProducts(stubs) {
-      for (const batch of chunks(stubs, WRITE_BATCH)) {
-        const { error } = await core()
-          .from("products")
-          .upsert(batch, { onConflict: "comax_item_id", ignoreDuplicates: true });
-        check(error, "יצירת מוצרים זמניים ב-core.products");
-      }
-      return stubs.length;
+    ensureProducts(stubs) {
+      return writeBatches("upsert_products", stubs, { p_only_new: true });
     },
 
-    async upsertStores(rows) {
-      for (const batch of chunks(rows, WRITE_BATCH)) {
-        // רק שלוש העמודות האלה נשלחות, ולכן הסיווג שבעל המערכת קבע לא נדרס.
-        const { error } = await core().from("stores").upsert(batch, { onConflict: "comax_code" });
-        check(error, "כתיבה ל-core.stores");
-      }
-      return rows.length;
+    upsertStores(rows) {
+      // רק שלוש העמודות האלה נשלחות ונכתבות, ולכן הסיווג שבעל המערכת קבע לא נדרס.
+      return writeBatches("upsert_stores", rows);
     },
 
     async upsertEmployees(links, inserts) {
-      // עובד קיים: עדכון המזהים של קומקס בלבד, שורה שורה (עשרות שורות לכל היותר).
-      for (const link of links) {
-        const { error } = await core()
-          .from("employees")
-          .update({ comax_agent_id: link.comax_agent_id, comax_agent_code: link.comax_agent_code })
-          .eq("id", link.id);
-        check(error, "עדכון core.employees");
-      }
-      for (const batch of chunks(inserts, WRITE_BATCH)) {
-        const { error } = await core().from("employees").insert(batch);
-        check(error, "כתיבה ל-core.employees");
-      }
-      return links.length + inserts.length;
+      if (links.length === 0 && inserts.length === 0) return 0;
+      // עשרות שורות לכל היותר, ושתי הרשימות באותה טרנזקציה.
+      return Number(await call<number>("upsert_employees", { p_links: links, p_inserts: inserts }));
     },
 
     // ── core: עובדות ──
     replaceSalesDay(date, rows, runId) {
-      // origin נשלח במפורש: שורה שהגיעה מהמסד הישן לאותו יום הופכת לשורת SFTP.
-      return replaceDay("sales_daily", "sale_date,store_id,product_id", date, rows, runId, { origin: "sftp" });
+      return replaceDay("replace_sales_day", date, rows, runId);
     },
 
     replaceSaleLinesDay(date, rows, runId) {
-      return replaceDay("sale_lines", "comax_doc_id,comax_line_id", date, rows, runId);
+      return replaceDay("replace_sale_lines_day", date, rows, runId);
     },
 
     // ── mart ותחזוקה ──
-    async refreshMart(since) {
-      const { data, error } = await mart().rpc("refresh_all", { p_since: since });
-      check(error, "mart.refresh_all");
-      return data;
+    refreshMart(since) {
+      return call<unknown>("refresh_mart", { p_since: since });
     },
 
     async refreshDataStatus() {
-      const { error } = await mart().rpc("refresh_data_status");
-      check(error, "mart.refresh_data_status");
+      await call<null>("refresh_data_status");
     },
 
     async purgeExpired() {
-      const { data, error } = await raw().rpc("purge_expired");
-      check(error, "raw.purge_expired");
-      return Number(data ?? 0);
+      return Number((await call<number | null>("purge_expired")) ?? 0);
     },
   };
 }

@@ -1,9 +1,10 @@
 /**
  * סוגי הקבצים ב-FTP של קומקס, ומה הצינור עושה עם כל אחד.
  *
- * הרשימה משקפת את raw.file_kinds (supabase/migrations/20261209000004_raw.sql):
- * אותם מפתחות ואותן תבניות שם. raw.begin_file() דוחה סוג שאינו רשום שם, ולכן
- * סוג חדש מתחיל בשורה במרשם, ורק אחר כך כאן.
+ * הרשימה משקפת את raw.file_kinds (supabase/migrations/20261209000004_raw.sql, והגירה
+ * 0025 שמוסיפה את קובצי הכותרת של 270 ו-470 ואת ההחזרות לספק): אותם מפתחות ואותן
+ * תבניות שם. ingest.begin_file() דוחה סוג שאינו רשום שם, ולכן סוג חדש מתחיל בשורה
+ * במרשם, ורק אחר כך כאן.
  *
  *   parse    נוחת ב-raw, מפוענח ונכתב ל-core.
  *   land     נוחת ב-raw כפי שהוא. אין מפענח, כי המבנה לא ידוע או לא מאומת.
@@ -14,12 +15,12 @@
  * Sochens מול Sochen). לכן לכל סוג יש כמה תבניות שם, וכולן מתקבלות.
  *
  * מה כל תעודה, לפי אותה הזמנה (לא אומת מול קובץ): 270 = תעודות כניסה,
- * 470 = תעודות העברה. המסמכים הישנים (COMAX_SFTP_FINDINGS) הניחו הפוך; ההזמנה גוברת.
- * במרשם שבמסד core_target של שני הסוגים עדיין רשום לפי ההנחה הישנה.
+ * 470 = תעודות העברה. המסמכים הישנים (COMAX_SFTP_FINDINGS) הניחו הפוך; ההזמנה גוברת,
+ * וכך רשום גם היעד (core_target) של שני הסוגים במרשם שבמסד.
  *
- * registered: false = הסוג עוד לא רשום ב-raw.file_kinds, ו-raw.begin_file() ידחה
+ * registered: false = סוג שעוד לא רשום ב-raw.file_kinds, ו-ingest.begin_file() ידחה
  * אותו. קובץ כזה מזוהה ומדווח בכל ריצה, אבל לא נוחת עד שתתווסף לו שורה במרשם
- * (הגירה) והדגל כאן יוסר.
+ * (הגירה) והדגל כאן יוסר. כרגע כל הסוגים רשומים; הדגל נשאר לסוג הבא שיתווסף.
  */
 import { fromComaxFileDate } from "./dates";
 
@@ -44,7 +45,6 @@ export type FileKind =
   | "htnu"
   | "customers"
   | "users"
-  // עוד לא במרשם שבמסד:
   | "doc270_header"
   | "doc470_header"
   | "hechzer_spk_header"
@@ -94,13 +94,13 @@ export const FILE_KINDS: readonly FileKindDef[] = [
   def("daily_buy", "dated", "land", ["DailyBuy_{date}.txt"]),
   // תעודות כניסה (270). כאן יתחבר המפענח של תעודות הכניסה: parsers/receipts.ts.
   def("doc270_lines", "dated", "land", ["Doc270_Lines_{date}.txt", "Lines_270Doc_{date}.txt"]),
-  def("doc270_header", "dated", "land", ["Doc270_Header_{date}.txt", "Header_270Doc_{date}.txt"], false),
+  def("doc270_header", "dated", "land", ["Doc270_Header_{date}.txt", "Header_270Doc_{date}.txt"]),
   // תעודות העברה (470).
   def("doc470_lines", "dated", "land", ["Doc470_Lines_{date}.txt", "Lines_470Doc_{date}.txt"]),
-  def("doc470_header", "dated", "land", ["Doc470_Header_{date}.txt", "Header_470Doc_{date}.txt"], false),
+  def("doc470_header", "dated", "land", ["Doc470_Header_{date}.txt", "Header_470Doc_{date}.txt"]),
   // החזרות לספק.
-  def("hechzer_spk_header", "dated", "land", ["HechzerSpk_Header_{date}.txt", "Header_HechzerSpk_{date}.txt"], false),
-  def("hechzer_spk_lines", "dated", "land", ["HechzerSpk_Lines_{date}.txt", "Lines_HechzerSpk_{date}.txt"], false),
+  def("hechzer_spk_header", "dated", "land", ["HechzerSpk_Header_{date}.txt", "Header_HechzerSpk_{date}.txt"]),
+  def("hechzer_spk_lines", "dated", "land", ["HechzerSpk_Lines_{date}.txt", "Lines_HechzerSpk_{date}.txt"]),
   def("htnu", "dated", "land", ["Htnu_{date}.txt"]),
 ];
 

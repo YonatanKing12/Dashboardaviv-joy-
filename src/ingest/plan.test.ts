@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fromComaxFileDate, israelDate, toComaxFileDate } from "./dates";
 import type { LandedFile } from "./db/port";
-import { identifyFile } from "./file-kinds";
+import { FILE_KINDS, identifyFile } from "./file-kinds";
 import { earliestRelevantDate, planWork } from "./plan";
 import { parseIngestRequest } from "./request";
 
@@ -45,13 +45,14 @@ describe("identifyFile", () => {
     expect(identifyFile("ItrotStore_Prt_01.11.26.txt")?.kind).toBe("prt_itrot_store");
   });
 
-  it("270 הן תעודות כניסה ו-470 תעודות העברה; ההחזרות לספק מזוהות ועוד לא רשומות במרשם", () => {
+  it("270 הן תעודות כניסה ו-470 תעודות העברה; קובצי הכותרת וההחזרות לספק נוחתים ב-raw", () => {
     expect(identifyFile("Lines_270Doc_08.11.26.txt")).toMatchObject({ kind: "doc270_lines", date: "2026-11-08" });
     expect(identifyFile("Doc270_Lines_08.11.26.txt")?.def.registered).toBe(true);
-    expect(identifyFile("Header_270Doc_08.11.26.txt")?.def.registered).toBe(false);
+    expect(identifyFile("Header_270Doc_08.11.26.txt")).toMatchObject({ kind: "doc270_header", def: { handling: "land", registered: true } });
+    expect(identifyFile("Header_470Doc_08.11.26.txt")).toMatchObject({ kind: "doc470_header", def: { handling: "land", registered: true } });
     expect(identifyFile("Lines_470Doc_08.11.26.txt")?.kind).toBe("doc470_lines");
-    expect(identifyFile("Header_HechzerSpk_08.11.26.txt")).toMatchObject({ kind: "hechzer_spk_header" });
-    expect(identifyFile("Lines_HechzerSpk_08.11.26.txt")?.def).toMatchObject({ handling: "land", registered: false });
+    expect(identifyFile("Header_HechzerSpk_08.11.26.txt")).toMatchObject({ kind: "hechzer_spk_header", def: { registered: true } });
+    expect(identifyFile("Lines_HechzerSpk_08.11.26.txt")?.def).toMatchObject({ handling: "land", registered: true });
   });
 
   it("קובץ לא מוכר, תאריך פגום וקבצים אסורים", () => {
@@ -97,10 +98,27 @@ describe("planWork", () => {
     expect(plan.blocked).toEqual(["Customers.txt", "Users.txt"]);
   });
 
-  it("סוג שעוד לא במרשם מדווח ולא מתוכנן", () => {
-    const plan = planWork([f("Header_270Doc_08.11.26.txt"), f("Lines_270Doc_08.11.26.txt")], [], options);
-    expect(plan.unregistered).toEqual(["Header_270Doc_08.11.26.txt"]);
-    expect(plan.days[0]?.files.map((x) => x.kind)).toEqual(["doc270_lines"]);
+  it("קובצי הכותרת של 270 ו-470 וההחזרות לספק מתוכננים לנחיתה, ואין סוג שממתין למרשם", () => {
+    const plan = planWork(
+      [
+        f("Header_270Doc_08.11.26.txt"),
+        f("Lines_270Doc_08.11.26.txt"),
+        f("Header_470Doc_08.11.26.txt"),
+        f("Header_HechzerSpk_08.11.26.txt"),
+        f("Lines_HechzerSpk_08.11.26.txt"),
+      ],
+      [],
+      options,
+    );
+    expect(plan.unregistered).toEqual([]);
+    expect(plan.days[0]?.files.map((x) => x.kind)).toEqual([
+      "doc270_lines",
+      "doc270_header",
+      "doc470_header",
+      "hechzer_spk_header",
+      "hechzer_spk_lines",
+    ]);
+    expect(FILE_KINDS.every((d) => d.registered)).toBe(true);
   });
 
   it("יום שעבר בלי קובצי מכירות, לא בשרת ולא ב-raw, מדווח כחסר; היום עצמו לא", () => {

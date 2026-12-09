@@ -116,20 +116,25 @@ describe("ריצה תקינה", () => {
     expect(ftp.closed).toBe(true);
   });
 
-  it("קבצים חסומים (לקוחות, משתמשים) לא יורדים לעולם, וסוג שאינו במרשם מדווח ולא נוחת", async () => {
+  it("קבצים חסומים (לקוחות, משתמשים) לא יורדים לעולם; כותרות 270 ו-470 והחזרות לספק נוחתות ב-raw", async () => {
     const { db, ftp, run } = setup({
       ...fullDay(),
       "Customers.txt": "1\tלקוח לדוגמה\r\n",
       "Users.txt": "1\tמשתמש לדוגמה\r\n",
+      [`Header_270Doc_${D}.txt`]: "1\t2\r\n",
+      [`Header_470Doc_${D}.txt`]: "1\t2\r\n",
       [`Header_HechzerSpk_${D}.txt`]: "1\t2\r\n",
+      [`Lines_HechzerSpk_${D}.txt`]: "1\t2\t3\r\n",
     });
     const summary = await run();
     expect(summary.status).toBe("success");
     expect(ftp.downloads).not.toContain("Customers.txt");
     expect(ftp.downloads).not.toContain("Users.txt");
-    expect(ftp.downloads).not.toContain(`Header_HechzerSpk_${D}.txt`);
     expect(db.files.some((f) => f.kind === "customers" || f.kind === "users")).toBe(false);
-    expect(summary.notes.join("\n")).toContain("Header_HechzerSpk");
+    for (const kind of ["doc270_header", "doc470_header", "hechzer_spk_header", "hechzer_spk_lines"] as const) {
+      expect(db.file(kind, TODAY)).toMatchObject({ outcome: { parseStatus: "landed", rowsParsed: null }, lines: [{ lineNo: 1 }] });
+    }
+    expect(summary.notes.join("\n")).not.toContain("רשום");
   });
 
   it("כשיש עלות ידועה למוצר היא נכתבת; למוצר בלי עלות היא נשארת ריקה", async () => {
@@ -199,7 +204,7 @@ describe("הרצה חוזרת על אותו יום", () => {
 
   it("ריצה אחרת פעילה: לא נפתחת ריצה שנייה", async () => {
     const { db, run } = setup();
-    await db.startRun({ trigger: "cron", from: TODAY, to: TODAY });
+    await db.startRun({ trigger: "cron", from: TODAY, to: TODAY, staleAfterMinutes: 20 });
     const summary = await run();
     expect(summary.status).toBe("busy");
     expect(db.runs).toHaveLength(1);
@@ -208,7 +213,7 @@ describe("הרצה חוזרת על אותו יום", () => {
 
   it("ריצה שנקטעה לפני יותר מ-20 דקות נסגרת כנכשלת, והריצה החדשה מתחילה", async () => {
     const { db, run } = setup();
-    await db.startRun({ trigger: "cron", from: TODAY, to: TODAY });
+    await db.startRun({ trigger: "cron", from: TODAY, to: TODAY, staleAfterMinutes: 20 });
     const startedAt = Date.now();
     db.now = () => startedAt + 21 * 60_000;
     const summary = await run();

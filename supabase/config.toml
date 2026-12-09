@@ -1,11 +1,13 @@
 # Supabase: הגדרות הפרויקט של Compass.
-# ההחלטה החשובה כאן היא [api].schemas: רק app ו-mart נחשפים ל-API.
+# ההחלטה החשובה כאן היא [api].schemas: רק app, mart ו-ingest נחשפים ל-API.
 # raw ו-core אינם נגישים דרך PostgREST בכלל, ו-public אינו בשימוש.
+# ingest מכילה רק את פונקציות הכתיבה של הצינור הלילי, ורק תפקיד השירות רשאי
+# להריץ אותן (הגירה 0020). היא לא בנתיב החיפוש: קוראים לה רק בשמה המפורש.
 # בפרויקט המתארח יש לקבוע את אותו ערך ב-Settings → API → Exposed schemas.
 project_id = "compass"
 
 [api]
 enabled = true
-schemas = ["app", "mart"]
+schemas = ["app", "mart", "ingest"]
 extra_search_path = ["app", "mart"]
 max_rows = 1000

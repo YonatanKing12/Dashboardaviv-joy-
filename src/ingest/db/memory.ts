@@ -1,6 +1,7 @@
 /**
  * מסד בזיכרון, לבדיקות התזמור. מממש את IngestDb עם אותה התנהגות שהסכמה מגדירה:
- * קובץ אחד לכל (סוג, תאריך), דילוג על קובץ אב שתוכנו זהה, והחלפת יום שלם.
+ * קובץ אחד לכל (סוג, תאריך), דילוג על קובץ אב שתוכנו זהה, החלפת יום שלם בפעולה
+ * אחת, ופתיחת ריצה שנכשלת בשקט (null) כשריצה אחרת פעילה.
  * `failOn` מאפשר להכשיל פעולה לפי שמה, כדי לבדוק כישלון בכל שלב.
  */
 import { fileKindDef, type FileKind } from "../file-kinds";
@@ -43,6 +44,12 @@ export type MemoryProduct = {
   isPseudo: boolean;
 };
 export type MemoryEmployee = ExistingEmployee & { fullName: string };
+
+/** אותן בדיקות כמו ingest.replace_sales_day במסד: יום ריק או שורה מיום אחר נדחים. */
+function assertDayRows(date: string, rows: readonly { sale_date: string }[]): void {
+  if (rows.length === 0) throw new Error(`no rows for ${date}; an existing day is not replaced by an empty one`);
+  if (rows.some((r) => r.sale_date !== date)) throw new Error(`every row must have sale_date ${date}`);
+}
 
 export class MemoryDb implements IngestDb {
   runs: MemoryRun[] = [];
@@ -94,24 +101,22 @@ export class MemoryDb implements IngestDb {
   }
 
   // ── ריצות ──
-  async failStaleRuns(olderThanMinutes: number): Promise<number> {
-    this.guard("failStaleRuns");
-    let n = 0;
+  async startRun(input: {
+    trigger: RunTrigger;
+    from: string;
+    to: string;
+    staleAfterMinutes: number;
+  }): Promise<number | null> {
+    this.guard("startRun");
     for (const run of this.runs) {
-      if (run.status === "running" && this.now() - run.startedAt > olderThanMinutes * 60_000) {
+      if (run.status === "running" && this.now() - run.startedAt > input.staleAfterMinutes * 60_000) {
         run.status = "failed";
-        n += 1;
       }
     }
-    return n;
-  }
-  async hasRunningRun(): Promise<boolean> {
-    return this.runs.some((r) => r.status === "running");
-  }
-  async startRun(input: { trigger: RunTrigger; from: string; to: string }): Promise<number> {
-    this.guard("startRun");
+    if (this.runs.some((r) => r.status === "running")) return null;
     const id = this.id();
-    this.runs.push({ id, ...input, status: "running", startedAt: this.now(), outcome: null });
+    const { trigger, from, to } = input;
+    this.runs.push({ id, trigger, from, to, status: "running", startedAt: this.now(), outcome: null });
     return id;
   }
   async finishRun(runId: number, outcome: RunOutcome): Promise<void> {
@@ -321,14 +326,15 @@ export class MemoryDb implements IngestDb {
     runId: number,
   ): Promise<{ written: number; removed: number }> {
     this.guard("replaceSalesDay", date);
-    for (const r of rows) this.salesDaily.set(`${r.sale_date}|${r.store_id}|${r.product_id}`, { ...r, runId });
+    assertDayRows(date, rows);
+    const fresh = new Map(rows.map((r) => [`${r.sale_date}|${r.store_id}|${r.product_id}`, { ...r, runId }]));
     let removed = 0;
     for (const [key, r] of this.salesDaily) {
-      if (r.sale_date === date && r.runId !== runId) {
-        this.salesDaily.delete(key);
-        removed += 1;
-      }
+      if (r.sale_date !== date) continue;
+      this.salesDaily.delete(key);
+      if (!fresh.has(key)) removed += 1;
     }
+    for (const [key, r] of fresh) this.salesDaily.set(key, r);
     return { written: rows.length, removed };
   }
   async replaceSaleLinesDay(
@@ -337,14 +343,16 @@ export class MemoryDb implements IngestDb {
     runId: number,
   ): Promise<{ written: number; removed: number }> {
     this.guard("replaceSaleLinesDay", date);
-    for (const r of rows) this.saleLines.set(`${r.comax_doc_id}|${r.comax_line_id}`, { ...r, runId });
+    assertDayRows(date, rows);
+    const fresh = new Map(rows.map((r) => [`${r.comax_doc_id}|${r.comax_line_id}`, { ...r, runId }]));
     let removed = 0;
     for (const [key, r] of this.saleLines) {
-      if (r.sale_date === date && r.runId !== runId) {
-        this.saleLines.delete(key);
-        removed += 1;
-      }
+      if (r.sale_date !== date) continue;
+      this.saleLines.delete(key);
+      if (!fresh.has(key)) removed += 1;
     }
+    // מפתח שכבר רשום תחת יום אחר עובר ליום הזה, כמו במסד.
+    for (const [key, r] of fresh) this.saleLines.set(key, r);
     return { written: rows.length, removed };
   }
 
