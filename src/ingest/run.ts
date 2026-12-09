@@ -22,6 +22,11 @@
  * לספק נכתבות תעודה אחר תעודה (processPurchases); תעודות ההעברה (470) בהחלפת יום שלם
  * (processTransfers). תעודה שאי אפשר לקבוע לה מחסן או ספק אינה נכתבת ונרשמת כשגיאה.
  *
+ * עלות: המחירון "קנייה אחרונה" (PriceListsItems, מחירון 5) ותעודות הכניסה של היום נכתבים
+ * ל-core.product_costs לפני קובצי המכירות של אותו יום, כך שמכירה מקבלת את העלות שבתוקף
+ * ביום שלה. בסוף הריצה מושלמת עלות לשורות מכירה שנטענו בלי עלות (fillSalesCosts): רק
+ * שורות ריקות, ורק מעלות שכבר הייתה בתוקף ביום המכירה. עלות רשומה אינה משתנה בדיעבד.
+ *
  * הרצה חוזרת: קובץ שכבר נחת ופוענח בלי שגיאות, ותוכנו לא השתנה (sha256), מדולג.
  * קובץ שהשתנה מחליף את היום שלו ב-raw וב-core. לכן אותה ריצה פעמיים נותנת אותה
  * תוצאה, והשלמת טווח שנקטעה ממשיכה מהמקום שבו נעצרה.
@@ -33,6 +38,7 @@ import type { FileKind } from "./file-kinds";
 import { fileKindDef } from "./file-kinds";
 import { FtpFileMissingError, type FtpClient } from "./ftp/client";
 import { parseAgents, parseDepartments, parseProductGroups, parseProducts, parseStores } from "./parsers/masters";
+import { LAST_PURCHASE_LIST_ID, parsePriceListItems } from "./parsers/prices";
 import {
   parseDailyBuy,
   parseReceiptLines,
@@ -49,7 +55,9 @@ import {
   planProductUpserts,
   planStoreUpserts,
   planSupplierUpserts,
+  receiptCosts,
   resolveDailySales,
+  resolveLastPurchaseCosts,
   resolveProductSuppliers,
   resolveReceipts,
   resolveSaleLines,
@@ -195,6 +203,11 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
   const touchedDates = new Set<string>();
   let coreTouched = false;
   let degraded = false; // משהו חסר או נדחה: הריצה תסתיים כ-partial
+  /** היום המוקדם ביותר שנכתבה לו עלות בריצה הזו. ממנו מושלמת עלות למכירות שכבר נטענו. */
+  const costsWritten: { from: string | null } = { from: null };
+  const noteCosts = (date: string, written: number) => {
+    if (written > 0 && (costsWritten.from === null || date < costsWritten.from)) costsWritten.from = date;
+  };
 
   // פעולה אחת במסד: סוגרת ריצה שנקטעה, ופותחת ריצה רק אם אין ריצה פעילה אחרת.
   const opened = await db.startRun({
@@ -487,6 +500,69 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
     }
   }
 
+  /**
+   * המחירון "קנייה אחרונה" של יום אחד → core.product_costs. הקובץ כולו נוחת ב-raw (כל
+   * המחירונים), ורק מחירון העלות נכתב ל-core. קובץ שאין בו אף שורה של המחירון הזה אינו
+   * כותב דבר: עלות קיימת נשארת כפי שהיא.
+   */
+  async function processPriceList(
+    ftp: FtpClient,
+    file: PlannedFile,
+    date: string,
+    lookups: Lookups,
+    landedFiles: ReadonlyMap<string, LandedFile>,
+  ): Promise<void> {
+    const bytes = await download(ftp, file);
+    if (bytes === null) return;
+    if (isBlankText(decodeFileBytes(bytes).text)) return; // קומקס יוצר קבצים ריקים וממלא אותם אחר כך
+    const sha = sha256Hex(bytes);
+    if (unchanged(landedFiles, file.kind, date, sha)) {
+      summary.filesUnchanged += 1;
+      return;
+    }
+
+    const landed = await land(file, date, bytes, sha);
+    const parsed = parsePriceListItems(landed.text);
+    const result = await writeCore([landed], async () => {
+      const resolved = resolveLastPurchaseCosts(parsed.rows, { fileDate: date, productIds: lookups.productIds });
+      const issues = [...parsed.issues, ...resolved.issues];
+      if (resolved.rows.length === 0) return { issues, resolved, written: null };
+      return { issues, resolved, written: await db.upsertProductCosts(date, "price_list", resolved.rows, runId) };
+    });
+
+    const rejected = countRejected(result.issues);
+    if (rejected > 0) degraded = true;
+    steps.push({
+      step: "price_list",
+      date,
+      lists: parsed.lists,
+      lines: parsed.allRows,
+      costRows: result.resolved.rows.length,
+      written: result.written?.written ?? 0,
+      unchanged: result.written?.unchanged ?? 0,
+      zeroPrices: result.resolved.zeroPrices,
+      unknownItems: result.resolved.unknownItems,
+    });
+    if (result.written === null) {
+      degraded = true;
+      const reason =
+        parsed.rows.length === 0 && rejected === 0
+          ? `אין בקובץ אף שורה של מחירון ${LAST_PURCHASE_LIST_ID} ("קנייה אחרונה")`
+          : "אין אף שורת עלות תקינה";
+      summary.notes.push(`${file.name}: ${reason}. העלות לא עודכנה מהקובץ הזה`);
+      await closeFile(landed, { parseStatus: "failed", rowsParsed: 0, rowsFailed: rejected, errorMessage: reason }, result.issues);
+      return;
+    }
+    summary.rowsCore += result.written.written;
+    if (result.written.written > 0) coreTouched = true;
+    noteCosts(date, result.written.written);
+    await closeFile(
+      landed,
+      { parseStatus: "parsed", rowsParsed: result.resolved.rows.length, rowsFailed: rejected, errorMessage: null },
+      result.issues,
+    );
+  }
+
   async function processDailySales(
     ftp: FtpClient,
     file: PlannedFile,
@@ -772,10 +848,17 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
         : { docs: [], lineIssues: [], buyIssues: [] };
       const docs = [...receipts.docs, ...returns.docs];
       const written = docs.length > 0 ? await db.upsertReceipts(docs, runId) : null;
-      return { stubIssues, returns, receipts, written };
+      // עלות הקנייה שבתעודות היא "קנייה אחרונה" מיום הכניסה. ביום הזה הפריט חסר במחירון.
+      const costRows = receiptCosts(receipts.docs);
+      const costs = costRows.length > 0 ? await db.upsertProductCosts(date, "receipt", costRows, runId) : null;
+      return { stubIssues, returns, receipts, written, costs };
     });
 
     const { receipts, returns, written } = result;
+    if (result.costs) {
+      summary.rowsCore += result.costs.written;
+      noteCosts(date, result.costs.written);
+    }
     const lineCount = (docs: readonly { lines: readonly unknown[] }[]) => docs.reduce((n, d) => n + d.lines.length, 0);
     if (written) {
       summary.rowsCore += written.lines;
@@ -789,6 +872,7 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
       returns: returns.docs.length,
       removedLines: written?.removedLines ?? 0,
       keptLines: written?.keptLines ?? 0,
+      costsWritten: result.costs?.written ?? 0,
     });
 
     const close = async (
@@ -1007,6 +1091,13 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
         () => ({ files: day.files.length }),
         async () => {
           const byKind = new Map(day.files.map((f) => [f.kind, f]));
+          const has = (...kinds: FileKind[]) => kinds.some((kind) => byKind.has(kind));
+          // עלות לפני מכירות: המחירון ותעודות הכניסה של היום קובעים את העלות של מכירות היום.
+          const prices = byKind.get("price_lists_items");
+          if (prices) await processPriceList(connection, prices, day.date, lookups, plan.landed);
+          if (has("doc270_lines", "daily_buy", "hechzer_spk_header", "hechzer_spk_lines")) {
+            await processPurchases(connection, byKind, day.date, lookups, plan.landed);
+          }
           const sales = byKind.get("daily_sales");
           if (sales) await processDailySales(connection, sales, day.date, lookups, plan.landed);
           await processKupa(
@@ -1024,10 +1115,6 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
             if (!summary.remainingDates.includes(day.date)) summary.remainingDates.push(day.date);
             return true;
           };
-          const has = (...kinds: FileKind[]) => kinds.some((kind) => byKind.has(kind));
-          if (has("doc270_lines", "daily_buy", "hechzer_spk_header", "hechzer_spk_lines") && !late()) {
-            await processPurchases(connection, byKind, day.date, lookups, plan.landed);
-          }
           if (has("doc470_header", "doc470_lines") && !late()) {
             await processTransfers(
               connection,
@@ -1052,6 +1139,20 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
     if (summary.remainingDates.length > 0) {
       degraded = true;
       summary.notes.push(`נגמר הזמן לפני שכל הימים טופלו. נותרו: ${summary.remainingDates.join(", ")}`);
+    }
+
+    // השלמת עלות למכירות שנטענו בלי עלות: קובץ מכירות שלא השתנה אינו נטען שוב, ולכן יום
+    // שהעלות שלו הגיעה אחריו היה נשאר ריק. רק שורות ריקות, ורק מעלות שבתוקף ביום המכירה.
+    const fillFrom = costsWritten.from !== null && costsWritten.from < window.from ? costsWritten.from : window.from;
+    const filled = await timed(
+      "cost_fill",
+      () => ({ from: fillFrom }),
+      () => inStep("core", () => db.fillSalesCosts(fillFrom, runId)),
+    );
+    if (filled.salesDaily + filled.saleLines > 0) {
+      steps.push({ step: "cost_fill.rows", salesDaily: filled.salesDaily, saleLines: filled.saleLines, firstDate: filled.firstDate });
+      coreTouched = true;
+      if (filled.firstDate !== null) touchedDates.add(filled.firstDate);
     }
   } catch (error) {
     failure = error instanceof StepError ? error : new StepError("pull", error);

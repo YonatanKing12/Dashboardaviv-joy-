@@ -10,15 +10,15 @@
  *   - קובץ היתרות (SNAPSHOT_KINDS) נושא בשמו את ה-1 בחודש, וקומקס כותב אותו מחדש
  *     במהלך החודש. לכן הקובץ של החודש הנוכחי ושל החודש הקודם נבדק שוב בכל ריצה
  *     רגילה, גם כשהתאריך שבשמו כבר מחוץ לימים האחרונים.
- *   - קובץ תעודות (DOCUMENT_KINDS) שנחת ולא פוענח נמשך שוב כל עוד הוא בשרת, כדי
- *     שתעודות שנחתו לפני שהיה להן מפענח לא יאבדו כשקומקס ימחק את הקובץ.
+ *   - קובץ תעודות או מחירונים (REPULL_UNPARSED_KINDS) שנחת ולא פוענח נמשך שוב כל עוד
+ *     הוא בשרת, כדי שמה שנחת לפני שהיה לו מפענח לא יאבד כשקומקס ימחק את הקובץ.
  *   - בהשלמת טווח מפורש נמשכים כל הקבצים שבטווח, ורק הם.
  *   - יום שעבר ואין לו קובצי מכירות, לא בשרת ולא ב-raw, מדווח כחסר. היום עצמו לא
  *     נחשב חסר: ייתכן שקומקס עוד לא ייצא אותו.
  */
 import { addDays, eachDate } from "./dates";
 import type { LandedFile } from "./db/port";
-import { DOCUMENT_KINDS, FILE_KINDS, identifyFile, REQUIRED_DAILY_KINDS, SNAPSHOT_KINDS, type FileKind } from "./file-kinds";
+import { FILE_KINDS, identifyFile, REPULL_UNPARSED_KINDS, REQUIRED_DAILY_KINDS, SNAPSHOT_KINDS, type FileKind } from "./file-kinds";
 import type { FtpFileInfo } from "./ftp/client";
 
 export type DateRange = { from: string; to: string };
@@ -90,7 +90,7 @@ export function planWork(
   const landedKeys = new Set(landed.map((f) => landedKey(f.kind, f.businessDate)));
   const notParsed = new Set(
     landed
-      .filter((f) => DOCUMENT_KINDS.includes(f.kind) && (f.parseStatus === "landed" || f.parseStatus === "failed"))
+      .filter((f) => REPULL_UNPARSED_KINDS.includes(f.kind) && (f.parseStatus === "landed" || f.parseStatus === "failed"))
       .map((f) => landedKey(f.kind, f.businessDate)),
   );
   const snapshotsFrom = firstOfPreviousMonth(options.today);

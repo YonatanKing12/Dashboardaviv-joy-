@@ -5,9 +5,13 @@
  * `failOn` מאפשר להכשיל פעולה לפי שמה, כדי לבדוק כישלון בכל שלב.
  */
 import { fileKindDef, type FileKind } from "../file-kinds";
+import { pickUnitCost } from "../resolve";
 import type { ExistingEmployee, ExistingStore, ExistingSupplier, ProductCostRow, SupplierUpsert } from "../resolve";
+import { round2 } from "../text";
 import type {
+  CostSource,
   ParseIssue,
+  ProductCostCoreRow,
   ProductSupplierCoreRow,
   RawLine,
   ReceiptDocCore,
@@ -16,7 +20,16 @@ import type {
   StockDailyCoreRow,
   TransferCoreRow,
 } from "../types";
-import type { FileOutcome, IngestDb, LandedFile, ReceiptsWriteResult, RunOutcome, RunTrigger } from "./port";
+import type {
+  CostFillResult,
+  CostsWriteResult,
+  FileOutcome,
+  IngestDb,
+  LandedFile,
+  ReceiptsWriteResult,
+  RunOutcome,
+  RunTrigger,
+} from "./port";
 
 export type MemoryRun = {
   id: number;
@@ -533,6 +546,79 @@ export class MemoryDb implements IngestDb {
     }
     for (const [key, r] of fresh) this.transfers.set(key, r);
     return { written: rows.length, removed };
+  }
+
+  // ── core: עלות ──
+  /** מאיפה כל שורת עלות ("מוצר|מתאריך" → מקור), כמו העמודה source במסד. */
+  costSources = new Map<string, CostSource>();
+
+  async upsertProductCosts(
+    date: string,
+    source: CostSource,
+    rows: readonly ProductCostCoreRow[],
+    runId: number,
+  ): Promise<CostsWriteResult> {
+    this.guard("upsertProductCosts", date);
+    if (!this.runs.some((r) => r.id === runId)) throw new Error(`run ${runId} is not running`);
+    if (rows.length === 0) throw new Error(`no rows for ${date}`);
+    if (rows.some((r) => !(r.unit_cost > 0))) throw new Error("every row needs a positive unit_cost");
+    if (new Set(rows.map((r) => r.product_id)).size !== rows.length) throw new Error("a product appears twice");
+    let written = 0;
+    for (const row of rows) {
+      let prev: ProductCostRow | null = null;
+      for (const c of this.productCosts) {
+        if (c.productId !== row.product_id || c.kind !== "last_purchase" || c.validFrom > date) continue;
+        if (prev === null || c.validFrom > prev.validFrom) prev = c;
+      }
+      const key = `${row.product_id}|${date}`;
+      if (prev !== null) {
+        if (prev.unitCost === row.unit_cost) continue;
+        const sameDay = prev.validFrom === date;
+        if (sameDay && source === "price_list" && this.costSources.get(key) === "receipt") continue;
+        if (sameDay) {
+          prev.unitCost = row.unit_cost;
+          this.costSources.set(key, source);
+          written += 1;
+          continue;
+        }
+      }
+      this.productCosts.push({ productId: row.product_id, kind: "last_purchase", validFrom: date, unitCost: row.unit_cost });
+      this.costSources.set(key, source);
+      written += 1;
+    }
+    return { written, unchanged: rows.length - written };
+  }
+
+  async fillSalesCosts(fromDate: string, runId: number): Promise<CostFillResult> {
+    this.guard("fillSalesCosts");
+    if (!this.runs.some((r) => r.id === runId)) throw new Error(`run ${runId} is not running`);
+    const result: CostFillResult = { salesDaily: 0, saleLines: 0, firstDate: null };
+    const costOn = (productId: number, date: string) =>
+      pickUnitCost(
+        this.productCosts.filter((c) => c.productId === productId),
+        date,
+      );
+    const noteDate = (date: string) => {
+      if (result.firstDate === null || date < result.firstDate) result.firstDate = date;
+    };
+    for (const row of this.salesDaily.values()) {
+      if (row.sale_date < fromDate || row.cost !== null) continue;
+      const cost = costOn(row.product_id, row.sale_date);
+      if (!cost) continue;
+      row.cost = round2(row.qty * cost.unitCost);
+      row.cost_kind = cost.kind;
+      result.salesDaily += 1;
+      noteDate(row.sale_date);
+    }
+    for (const row of this.saleLines.values()) {
+      if (row.sale_date < fromDate || row.cost !== null) continue;
+      const cost = costOn(row.product_id, row.sale_date);
+      if (!cost) continue;
+      row.cost = round2(row.qty * cost.unitCost);
+      result.saleLines += 1;
+      noteDate(row.sale_date);
+    }
+    return result;
   }
 
   // ── mart ותחזוקה ──

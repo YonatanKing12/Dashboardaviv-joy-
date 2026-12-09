@@ -8,6 +8,7 @@ import { runIngest, type IngestOptions } from "./run";
 import {
   dailyBuyRow,
   DEPARTMENTS,
+  priceRow,
   file,
   headerRow,
   lineRow,
@@ -85,8 +86,8 @@ describe("ריצה תקינה", () => {
     const summary = await run();
 
     expect(summary).toMatchObject({ status: "success", failedStep: null, error: null, rowsFailed: 0, missing: [] });
-    expect(summary.filesExpected).toBe(11);
-    expect(summary.filesPulled).toBe(11);
+    expect(summary.filesExpected).toBe(10);
+    expect(summary.filesPulled).toBe(10);
 
     // ישויות אב
     expect(db.departments.size).toBe(2);
@@ -123,7 +124,10 @@ describe("ריצה תקינה", () => {
     expect(db.file("daily_sales", TODAY)).toMatchObject({ outcome: { parseStatus: "parsed", rowsParsed: 4, rowsFailed: 0, lineCount: 5 } });
     expect(db.file("daily_sales", TODAY)?.lines[0]?.fields).toHaveLength(10);
     expect(db.file("doc270_header", TODAY)).toMatchObject({ outcome: { parseStatus: "landed", rowsParsed: null } });
-    expect(db.file("htnu", TODAY)?.lines).toHaveLength(1);
+    // Htnu (יומן הנהלת החשבונות, עם שמות לקוחות) חסום: לא יורד ולא נוחת, ונרשם בהערות הריצה
+    expect(ftp.downloads).not.toContain(`Htnu_${D}.txt`);
+    expect(db.files.some((f) => f.kind === "htnu")).toBe(false);
+    expect(summary.notes).toContain(`קבצים חסומים שלא יורדו: Htnu_${D}.txt`);
     expect(db.file("snif", TODAY)?.outcome?.parseStatus).toBe("landed");
 
     // mart והרישום
@@ -132,13 +136,13 @@ describe("ריצה תקינה", () => {
     expect(db.purges).toBe(1);
     const run1 = db.lastRun();
     expect(run1.status).toBe("success");
-    expect(run1.outcome).toMatchObject({ filesPulled: 11, rowsCore: 2 + 2 + 3 + 3 + 2 + 4 + 3, rowsFailed: 0, failedStep: null });
+    expect(run1.outcome).toMatchObject({ filesPulled: 10, rowsCore: 2 + 2 + 3 + 3 + 2 + 4 + 3, rowsFailed: 0, failedStep: null });
     expect(run1.outcome?.rowsRaw).toBeGreaterThan(0);
     expect(run1.outcome?.steps.length).toBeGreaterThan(3);
     expect(ftp.closed).toBe(true);
   });
 
-  it("קבצים חסומים (לקוחות, משתמשים) לא יורדים לעולם; כותרות 270, שמבנן לא ידוע, נוחתות ב-raw בלבד", async () => {
+  it("קבצים חסומים (לקוחות, משתמשים, יומן הנהלת החשבונות) לא יורדים לעולם; כותרות 270, שמבנן לא ידוע, נוחתות ב-raw בלבד", async () => {
     const { db, ftp, run } = setup({
       ...fullDay(),
       "Customers.txt": "1\tלקוח לדוגמה\r\n",
@@ -149,7 +153,9 @@ describe("ריצה תקינה", () => {
     expect(summary.status).toBe("success");
     expect(ftp.downloads).not.toContain("Customers.txt");
     expect(ftp.downloads).not.toContain("Users.txt");
-    expect(db.files.some((f) => f.kind === "customers" || f.kind === "users")).toBe(false);
+    expect(ftp.downloads).not.toContain(`Htnu_${D}.txt`);
+    expect(db.files.some((f) => f.kind === "customers" || f.kind === "users" || f.kind === "htnu")).toBe(false);
+    expect(summary.notes.join("\n")).toContain("Customers.txt");
     expect(db.file("doc270_header", TODAY)).toMatchObject({ outcome: { parseStatus: "landed", rowsParsed: null }, lines: [{ lineNo: 1 }] });
     expect(db.receipts.size).toBe(0);
     expect(summary.notes.join("\n")).not.toContain("רשום");
@@ -187,7 +193,7 @@ describe("הרצה חוזרת על אותו יום", () => {
     const second = await run();
 
     expect(second.status).toBe("success");
-    expect(second.filesUnchanged).toBe(5); // מכר, שתי פתקיות, 270, Htnu
+    expect(second.filesUnchanged).toBe(4); // מכר, שתי פתקיות, כותרות 270
     expect(db.salesOn(TODAY)).toHaveLength(before.sales);
     expect(db.saleLinesOn(TODAY)).toHaveLength(before.lines);
     expect(db.files).toHaveLength(before.files);
@@ -838,6 +844,7 @@ describe("תעודות כניסה והחזרות לספק", () => {
       returns: 1,
       removedLines: 0,
       keptLines: 0,
+      costsWritten: 2,
     });
   });
 
@@ -1130,5 +1137,182 @@ describe("תעודות העברה (470)", () => {
     const summary = await run();
     expect(summary).toMatchObject({ status: "failed", failedStep: "core" });
     expect(db.transfersOn(TODAY)).toHaveLength(3);
+  });
+});
+
+describe("עלות: המחירון \"קנייה אחרונה\" ותעודות הכניסה", () => {
+  const NEXT = "2026-11-09";
+  const ND = "09.11.26";
+  const PRICES = file(
+    priceRow(4, 1001, TODAY, "199.0000"),
+    priceRow(4, 1002, TODAY, "89.0000"),
+    priceRow(5, 1001, TODAY, "100.0000"),
+    priceRow(5, 1002, TODAY, "40.0000"),
+    priceRow(5, 1003, TODAY, ".0000"),
+    priceRow(5, 9999, TODAY, "5.0000"),
+    priceRow(91, 1001, TODAY, "98.0000"),
+  );
+  const withPrices = (prices: string = PRICES) => ({ ...fullDay(), [`PriceListsItems_${D}.txt`]: prices });
+  const costsOf = (db: MemoryDb) =>
+    db.productCosts
+      .map((c) => [db.products.find((p) => p.id === c.productId)?.comaxItemId, c.kind, c.validFrom, c.unitCost])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0])) || String(a[2]).localeCompare(String(b[2])));
+  const saleCost = (db: MemoryDb, date: string, store: number, item: number) =>
+    db.salesOn(date).find((r) => r.store_id === storeId(db, store) && r.product_id === productId(db, item));
+
+  it("מחירון 5 נכתב כעלות של היום, ומכירות אותו יום מקבלות אותה; מחירונים אחרים, מחיר אפס ופריט לא מוכר אינם נכתבים", async () => {
+    const { db, run } = setup(withPrices());
+    const summary = await run();
+
+    expect(summary.status).toBe("success");
+    expect(costsOf(db)).toEqual([
+      [1001, "last_purchase", TODAY, 100],
+      [1002, "last_purchase", TODAY, 40],
+    ]);
+    expect(db.costSources.get(`${productId(db, 1001)}|${TODAY}`)).toBe("price_list");
+    expect(saleCost(db, TODAY, 3, 1001)).toMatchObject({ cost: 100, cost_kind: "last_purchase" });
+    expect(saleCost(db, TODAY, 3, 1002)).toMatchObject({ cost: 80, cost_kind: "last_purchase" });
+    expect(db.saleLinesOn(TODAY).map((l) => l.cost)).toEqual([100, 80, 40]);
+
+    const landed = db.file("price_lists_items", TODAY);
+    expect(landed?.lines).toHaveLength(7); // כל המחירונים נוחתים ב-raw
+    expect(landed?.outcome).toMatchObject({ parseStatus: "parsed", rowsParsed: 2, rowsFailed: 0 });
+    expect(landed?.issues).toMatchObject([{ lineNo: null, severity: "warning" }]);
+    expect(db.lastRun().outcome?.steps).toContainEqual({
+      step: "price_list",
+      date: TODAY,
+      lists: 3,
+      lines: 7,
+      costRows: 2,
+      written: 2,
+      unchanged: 0,
+      zeroPrices: 1,
+      unknownItems: 1,
+    });
+  });
+
+  it("הרצה חוזרת על אותו קובץ מדולגת; קובץ שהשתנה מחליף את העלות של היום שלו בלי להכפיל", async () => {
+    const { db, ftp, run } = setup(withPrices());
+    await run();
+    const second = await run();
+    expect(second.filesUnchanged).toBe(5);
+    expect(db.productCosts).toHaveLength(2);
+
+    ftp.put(`PriceListsItems_${D}.txt`, file(priceRow(5, 1001, TODAY, "104.0000"), priceRow(5, 1002, TODAY, "40.0000")));
+    await run();
+    expect(costsOf(db)).toEqual([
+      [1001, "last_purchase", TODAY, 104],
+      [1002, "last_purchase", TODAY, 40],
+    ]);
+  });
+
+  it("מחיר שהשתנה למחרת נכתב כשורה חדשה מהיום החדש; מחיר שלא השתנה אינו נכתב שוב, והעלות של אתמול אינה משתנה", async () => {
+    const { db, ftp } = setup(withPrices());
+    await runIngest({ db, connectFtp: async () => ftp }, { trigger: "cron", today: TODAY, lookbackDays: 0 });
+    ftp.put(`PriceListsItems_${ND}.txt`, file(priceRow(5, 1001, NEXT, "110.0000"), priceRow(5, 1002, NEXT, "40.0000")));
+    ftp.put(`DailySales_${ND}.txt`, file(salesRow(3, NEXT, 1001, "2.00", "360.00"), salesRow(3, NEXT, 1002, "1.00", "70.00")));
+    await runIngest({ db, connectFtp: async () => ftp }, { trigger: "cron", today: NEXT, lookbackDays: 1 });
+
+    expect(costsOf(db)).toEqual([
+      [1001, "last_purchase", TODAY, 100],
+      [1001, "last_purchase", NEXT, 110],
+      [1002, "last_purchase", TODAY, 40],
+    ]);
+    expect(saleCost(db, TODAY, 3, 1001)).toMatchObject({ cost: 100 });
+    expect(saleCost(db, NEXT, 3, 1001)).toMatchObject({ cost: 220, cost_kind: "last_purchase" });
+    expect(saleCost(db, NEXT, 3, 1002)).toMatchObject({ cost: 40 });
+    expect(db.lastRun().outcome?.steps).toContainEqual(expect.objectContaining({ step: "price_list", date: NEXT, written: 1, unchanged: 1 }));
+  });
+
+  it("פריט שנעלם מהמחירון (כך ביום שנכנסת לו תעודה) נשאר עם העלות האחרונה שלו", async () => {
+    const { db, ftp } = setup(withPrices());
+    await runIngest({ db, connectFtp: async () => ftp }, { trigger: "cron", today: TODAY, lookbackDays: 0 });
+    ftp.put(`PriceListsItems_${ND}.txt`, file(priceRow(5, 1002, NEXT, "40.0000")));
+    ftp.put(`DailySales_${ND}.txt`, file(salesRow(3, NEXT, 1001, "1.00", "180.00")));
+    await runIngest({ db, connectFtp: async () => ftp }, { trigger: "cron", today: NEXT, lookbackDays: 1 });
+    expect(db.productCosts).toHaveLength(2);
+    expect(saleCost(db, NEXT, 3, 1001)).toMatchObject({ cost: 100, cost_kind: "last_purchase" });
+  });
+
+  it("תעודת כניסה קובעת את העלות מיום הכניסה, גוברת על המחירון של אותו יום, ומכירות היום מקבלות אותה", async () => {
+    const files = {
+      ...withPrices(),
+      "Suppliers.txt": SUPPLIERS,
+      [`Doc270_Lines_${D}.txt`]: file(
+        receiptLineRow(2709001, 1, 1001, "12.0", "65.0000", "780.0000", 152714),
+        receiptLineRow(2709001, 2, 1003, "1.0", ".0000", ".0000", 152714),
+      ),
+      [`DailyBuy_${D}.txt`]: file(dailyBuyRow(3, TODAY, 1001, "12.0", "780.0000", 151), dailyBuyRow(3, TODAY, 1003, "1.0", ".0000", 151)),
+    };
+    const { db, ftp, run } = setup(files);
+    const summary = await run();
+
+    expect(summary.status).toBe("success");
+    expect(costsOf(db)).toEqual([
+      [1001, "last_purchase", TODAY, 65],
+      [1002, "last_purchase", TODAY, 40],
+    ]);
+    expect(db.costSources.get(`${productId(db, 1001)}|${TODAY}`)).toBe("receipt");
+    expect(saleCost(db, TODAY, 3, 1001)).toMatchObject({ cost: 65, cost_kind: "last_purchase" });
+    expect(db.lastRun().outcome?.steps).toContainEqual(expect.objectContaining({ step: "receipts", date: TODAY, costsWritten: 1 }));
+
+    // מחירון שנשלח שוב לאותו יום אינו דורס את העלות שבאה מהתעודה
+    ftp.put(`PriceListsItems_${D}.txt`, file(priceRow(5, 1001, TODAY, "61.0000"), priceRow(5, 1002, TODAY, "41.0000")));
+    await run();
+    expect(costsOf(db)).toEqual([
+      [1001, "last_purchase", TODAY, 65],
+      [1002, "last_purchase", TODAY, 41],
+    ]);
+  });
+
+  it("יום מכירות שנטען לפני שהעלות שלו הגיעה מקבל אותה בריצה הבאה; רק שורות בלי עלות מתמלאות", async () => {
+    const { db, ftp, run } = setup();
+    await run();
+    expect(saleCost(db, TODAY, 3, 1001)).toMatchObject({ cost: null, cost_kind: null });
+
+    ftp.put(`PriceListsItems_${D}.txt`, file(priceRow(5, 1001, TODAY, "100.0000")));
+    const second = await run();
+    expect(second.status).toBe("success");
+    expect(second.filesUnchanged).toBe(4); // קובצי המכירות לא נטענו שוב
+    expect(saleCost(db, TODAY, 3, 1001)).toMatchObject({ cost: 100, cost_kind: "last_purchase" });
+    expect(saleCost(db, TODAY, 3, 1002)).toMatchObject({ cost: null, cost_kind: null });
+    expect(db.saleLinesOn(TODAY).map((l) => l.cost)).toEqual([100, null, null]);
+    expect(db.lastRun().outcome?.steps).toContainEqual({ step: "cost_fill.rows", salesDaily: 2, saleLines: 1, firstDate: TODAY });
+    expect(db.martRefreshes.at(-1)).toBe(TODAY);
+  });
+
+  it("עלות שנכנסה לתוקף אחרי יום המכירה אינה ניתנת לו בדיעבד", async () => {
+    const { db, ftp } = setup();
+    await runIngest({ db, connectFtp: async () => ftp }, { trigger: "cron", today: TODAY, lookbackDays: 0 });
+    ftp.put(`PriceListsItems_${ND}.txt`, file(priceRow(5, 1001, NEXT, "100.0000"), priceRow(5, 1002, NEXT, "40.0000")));
+    await runIngest({ db, connectFtp: async () => ftp }, { trigger: "cron", today: NEXT, lookbackDays: 1 });
+    expect(db.productCosts).toHaveLength(2);
+    expect(db.salesOn(TODAY).map((r) => r.cost)).toEqual([null, null, null, null]);
+    expect(db.saleLinesOn(TODAY).map((l) => l.cost)).toEqual([null, null, null]);
+  });
+
+  it("קובץ בלי מחירון 5, או שתאריך השורות בו אינו תאריך הקובץ: שום עלות לא נכתבת, והריצה חלקית", async () => {
+    const { db, ftp, run } = setup(withPrices(file(priceRow(4, 1001, TODAY, "199.0000"))));
+    const first = await run();
+    expect(first.status).toBe("partial");
+    expect(db.productCosts).toHaveLength(0);
+    expect(db.file("price_lists_items", TODAY)?.outcome).toMatchObject({ parseStatus: "failed", rowsParsed: 0 });
+    expect(first.notes.join("\n")).toContain("מחירון 5");
+
+    ftp.put(`PriceListsItems_${D}.txt`, file(priceRow(5, 1001, "2026-11-07", "100.0000")));
+    const second = await run();
+    expect(second.status).toBe("partial");
+    expect(second.rowsFailed).toBe(1);
+    expect(db.productCosts).toHaveLength(0);
+    expect(saleCost(db, TODAY, 3, 1001)).toMatchObject({ cost: null });
+  });
+
+  it("כתיבת העלות נכשלה: הריצה נכשלת בשלב core והקובץ מסומן כנכשל", async () => {
+    const { db, run } = setup(withPrices());
+    db.failOn.add("upsertProductCosts");
+    const summary = await run();
+    expect(summary).toMatchObject({ status: "failed", failedStep: "core" });
+    expect(db.file("price_lists_items", TODAY)?.outcome).toMatchObject({ parseStatus: "failed" });
+    expect(db.productCosts).toHaveLength(0);
   });
 });

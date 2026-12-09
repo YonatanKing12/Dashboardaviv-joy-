@@ -6,7 +6,9 @@ import {
   planProductUpserts,
   planStoreUpserts,
   planSupplierUpserts,
+  receiptCosts,
   resolveDailySales,
+  resolveLastPurchaseCosts,
   resolveProductSuppliers,
   resolveReceipts,
   resolveSaleLines,
@@ -24,7 +26,9 @@ import type {
   DailySaleRow,
   KupaHeaderRow,
   KupaLineRow,
+  PriceListItemRow,
   ProductSupplierRow,
+  ReceiptDocCore,
   ReceiptLineRow,
   StockBalanceRow,
   SupplierReturnHeaderRow,
@@ -192,6 +196,95 @@ describe("עלות יחידה (כמו core.unit_cost_on)", () => {
     expect(pickUnitCost([c("moving_avg", "2026-12-01", 80)], DATE)).toBeNull();
     const map = unitCostsOn([c("supplier_list", "2026-01-01", 50, 100), c("moving_avg", "2026-12-01", 80, 101)], DATE);
     expect([...map.entries()]).toEqual([[100, { unitCost: 50, kind: "supplier_list" }]]);
+  });
+});
+
+describe("resolveLastPurchaseCosts (מחירון \"קנייה אחרונה\")", () => {
+  const price = (lineNo: number, item: number, value: number, priceDate = DATE): PriceListItemRow => ({
+    lineNo,
+    listId: 5,
+    comaxItemId: item,
+    priceDate,
+    price: value,
+  });
+
+  it("מתרגם פריט למוצר ומעגל לארבע ספרות", () => {
+    const result = resolveLastPurchaseCosts([price(1, 1001, 112.5), price(2, 1002, 39.123456)], { fileDate: DATE, productIds });
+    expect(result).toEqual({
+      rows: [
+        { product_id: 100, unit_cost: 112.5 },
+        { product_id: 101, unit_cost: 39.1235 },
+      ],
+      issues: [],
+      zeroPrices: 0,
+      unknownItems: 0,
+    });
+  });
+
+  it("מחיר אפס אינו עלות: נספר ולא נכתב, ואינו שגיאה", () => {
+    const result = resolveLastPurchaseCosts([price(1, 1001, 0), price(2, 1002, 40)], { fileDate: DATE, productIds });
+    expect(result.rows).toEqual([{ product_id: 101, unit_cost: 40 }]);
+    expect(result).toMatchObject({ issues: [], zeroPrices: 1 });
+  });
+
+  it("פריט שאינו במוצרים: לא נכתב, ואזהרה אחת לכל הקובץ", () => {
+    const result = resolveLastPurchaseCosts([price(1, 7001, 10), price(2, 7002, 11), price(3, 1001, 12)], { fileDate: DATE, productIds });
+    expect(result.rows).toEqual([{ product_id: 100, unit_cost: 12 }]);
+    expect(result.unknownItems).toBe(2);
+    expect(result.issues).toMatchObject([{ lineNo: null, severity: "warning" }]);
+    expect(result.issues[0]?.reason).toContain("7001, 7002");
+  });
+
+  it("שורה שהתאריך שלה אינו תאריך הקובץ נדחית", () => {
+    const result = resolveLastPurchaseCosts([price(1, 1001, 10, "2026-11-07"), price(2, 1002, 11)], { fileDate: DATE, productIds });
+    expect(result.rows).toEqual([{ product_id: 101, unit_cost: 11 }]);
+    expect(result.issues).toMatchObject([{ lineNo: 1, severity: "rejected" }]);
+  });
+
+  it("רשימה ריקה: אין שורות ואין בעיות", () => {
+    expect(resolveLastPurchaseCosts([], { fileDate: DATE, productIds })).toEqual({ rows: [], issues: [], zeroPrices: 0, unknownItems: 0 });
+  });
+});
+
+describe("receiptCosts (עלות מתעודות הכניסה)", () => {
+  const doc = (id: number, kind: ReceiptDocCore["kind"], lines: ReceiptDocCore["lines"]): ReceiptDocCore => ({
+    comax_doc_type: kind === "receipt" ? "270" : "hechzer_spk",
+    comax_doc_id: id,
+    doc_number: String(id),
+    kind,
+    supplier_id: 1,
+    store_id: 10,
+    received_on: DATE,
+    total_cost: 0,
+    lines,
+  });
+
+  it("לכל מוצר העלות שבשורה האחרונה: לפי מזהה התעודה, ואחריו מספר השורה", () => {
+    const costs = receiptCosts([
+      doc(152720, "receipt", [{ line_no: 1, product_id: 101, qty: 5, unit_cost: 40 }]),
+      doc(152714, "receipt", [
+        { line_no: 2, product_id: 100, qty: 1, unit_cost: 66 },
+        { line_no: 1, product_id: 100, qty: 12, unit_cost: 65 },
+        { line_no: 3, product_id: 101, qty: 2, unit_cost: 40.5 },
+      ]),
+    ]);
+    expect(costs).toEqual([
+      { product_id: 100, unit_cost: 66 },
+      { product_id: 101, unit_cost: 40 },
+    ]);
+  });
+
+  it("החזרה לספק ושורה בעלות אפס אינן קובעות עלות", () => {
+    const costs = receiptCosts([
+      doc(1, "receipt", [
+        { line_no: 1, product_id: 100, qty: 1, unit_cost: 65 },
+        { line_no: 2, product_id: 100, qty: 1, unit_cost: 0 },
+        { line_no: 3, product_id: 101, qty: 1, unit_cost: 0 },
+      ]),
+      doc(2, "supplier_return", [{ line_no: 1, product_id: 101, qty: 1, unit_cost: 30 }]),
+    ]);
+    expect(costs).toEqual([{ product_id: 100, unit_cost: 65 }]);
+    expect(receiptCosts([])).toEqual([]);
   });
 });
 

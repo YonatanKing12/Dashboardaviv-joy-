@@ -16,6 +16,8 @@
  * כל המזהים כאן מומצאים וגבוהים (9xxx), כדי לא להתנגש בנתונים אחרים באותו מסד.
  */
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it } from "vitest";
 import { addDays, israelDate, toComaxFileDate } from "../dates";
@@ -26,6 +28,7 @@ import {
   file,
   headerRow,
   lineRow,
+  priceRow,
   prtRow,
   prtSpkRow,
   receiptLineRow,
@@ -472,7 +475,7 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
       // ריצה אחרת פעילה: null ולא שגיאה
       expect(await db.startRun({ trigger: "cron", from: day, to: day, staleAfterMinutes: 20 })).toBeNull();
 
-      const begun = await db.beginFile({ runId, kind: "htnu", fileName: "Htnu_test.txt", businessDate: day, sha256: HASH("d"), sizeBytes: 42 });
+      const begun = await db.beginFile({ runId, kind: "doc270_header", fileName: "Doc270_Header_test.txt", businessDate: day, sha256: HASH("d"), sizeBytes: 42 });
       expect(begun).toEqual({ fileId: expect.any(Number), storeLines: true });
       const lines = [
         { lineNo: 1, fields: ["א", 'מרכאות "כפולות"', "back\\slash", ""] },
@@ -490,8 +493,12 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
       expect(psql(`select string_agg(coalesce(line_no::text, '-') || ':' || reason, ';' order by id) from raw.parse_errors where file_id = ${begun.fileId}`)).toBe(
         "2:שורה ריקה;-:אזהרה: הערה כללית",
       );
-      const landed = (await db.listLandedFiles(day)).find((f) => f.kind === "htnu" && f.businessDate === day);
-      expect(landed).toEqual({ kind: "htnu", businessDate: day, sha256: HASH("d"), sizeBytes: 42, parseStatus: "failed", rowsFailed: 1 });
+      const landed = (await db.listLandedFiles(day)).find((f) => f.kind === "doc270_header" && f.businessDate === day);
+      expect(landed).toEqual({ kind: "doc270_header", businessDate: day, sha256: HASH("d"), sizeBytes: 42, parseStatus: "failed", rowsFailed: 1 });
+      // Htnu (יומן הנהלת החשבונות, עם שמות לקוחות) מכובה במרשם כמו Customers: גם קוד ישן שינסה להנחית אותו יידחה
+      await expect(
+        db.beginFile({ runId, kind: "htnu", fileName: "Htnu_test.txt", businessDate: day, sha256: HASH("f"), sizeBytes: 1 }),
+      ).rejects.toThrow(/ingest\.begin_file.*htnu is disabled/);
       await expect(
         db.beginFile({ runId, kind: "customers", fileName: "Customers.txt", businessDate: day, sha256: HASH("e"), sizeBytes: 1 }),
       ).rejects.toThrow(/ingest\.begin_file.*disabled/);
@@ -711,6 +718,89 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
       // המחסנים מוחזרים עם הדגל של מחסן איזון הספירות
       expect((await db.loadStores()).find((st) => st.id === storeId)).toMatchObject({ isStockAdjustment: false });
 
+      // ── עלות: core.product_costs ──
+      psql(`delete from core.product_costs c where c.product_id in (${p1}, ${p3}) and c.cost_kind = 'last_purchase' and c.valid_from <= date '${day}' + 5`);
+      const next = addDays(day, 1);
+      expect(
+        await db.upsertProductCosts(day, "price_list", [{ product_id: p3, unit_cost: 50 }, { product_id: p1, unit_cost: 20.12345 }], runId),
+      ).toEqual({ written: 2, unchanged: 0 });
+      // אותן שורות שוב: שום דבר לא נכתב
+      expect(
+        await db.upsertProductCosts(day, "price_list", [{ product_id: p3, unit_cost: 50 }, { product_id: p1, unit_cost: 20.12345 }], runId),
+      ).toEqual({ written: 0, unchanged: 2 });
+      // למחרת: רק המחיר שהשתנה נכתב כשורה חדשה
+      expect(await db.upsertProductCosts(next, "price_list", [{ product_id: p3, unit_cost: 50 }, { product_id: p1, unit_cost: 22 }], runId)).toEqual({
+        written: 1,
+        unchanged: 1,
+      });
+      // תעודת כניסה באותו יום גוברת על המחירון, והמחירון אינו דורס אותה; מחירון שנשלח שוב מחליף את עצמו
+      expect(await db.upsertProductCosts(day, "receipt", [{ product_id: p3, unit_cost: 55 }], runId)).toEqual({ written: 1, unchanged: 0 });
+      expect(await db.upsertProductCosts(day, "price_list", [{ product_id: p3, unit_cost: 51 }, { product_id: p1, unit_cost: 21 }], runId)).toEqual({
+        written: 1,
+        unchanged: 1,
+      });
+      const costRows = (productId: number) =>
+        psql(`select string_agg((c.valid_from - date '${day}') || ':' || c.unit_cost::float || ':' || coalesce(c.source, '-'), ',' order by c.valid_from)
+              from core.product_costs c where c.product_id = ${productId} and c.cost_kind = 'last_purchase'`);
+      expect(costRows(p3)).toBe("0:55:receipt");
+      // השורה של יום מאוחר יותר (שהוכנסה למעלה, בלי מקור) לא נגעה
+      expect(costRows(p1)).toBe("0:21:price_list,1:22:price_list,10:99:-");
+      await expect(db.upsertProductCosts(day, "price_list", [], runId)).rejects.toThrow(/no rows/);
+      await expect(db.upsertProductCosts(day, "price_list", [{ product_id: p3, unit_cost: 0 }], runId)).rejects.toThrow(/positive unit_cost/);
+      await expect(
+        db.upsertProductCosts(day, "price_list", [{ product_id: p3, unit_cost: 5 }, { product_id: p3, unit_cost: 6 }], runId),
+      ).rejects.toThrow(/appears twice/);
+      await expect(db.upsertProductCosts(addDays(TODAY, 5), "price_list", [{ product_id: p3, unit_cost: 5 }], runId)).rejects.toThrow(/invalid date/);
+      await expect(db.upsertProductCosts(day, "price_list", [{ product_id: p3, unit_cost: 5 }], runId + 100000)).rejects.toThrow(/not running/);
+      expect(rpc("upsert_product_costs", { p_run_id: runId, p_date: day, p_kind: "moving_avg", p_source: "price_list", p_rows: [{ product_id: p3, unit_cost: 5 }] }).error?.message).toContain(
+        "not fed by the pipeline",
+      );
+      expect(rpc("upsert_product_costs", { p_run_id: runId, p_date: day, p_kind: "last_purchase", p_source: "manual", p_rows: [{ product_id: p3, unit_cost: 5 }] }).error?.message).toContain(
+        "unknown source",
+      );
+
+      // ── השלמת עלות למכירות שנטענו בלי עלות ──
+      const before = addDays(day, -1);
+      const costDay = addDays(day, 2);
+      const bare = { store_id: storeId, qty: 2, revenue: 200, cost: null, cost_kind: null };
+      // שורות שנשארו מהשלבים הקודמים של הבדיקה (ומבדיקות אחרות) מתמלאות קודם, כדי שהספירה למטה תהיה רק של השורות שכאן.
+      await db.fillSalesCosts(before, runId);
+      await db.replaceSalesDay(before, [{ ...bare, sale_date: before, product_id: p3 }], runId);
+      await db.replaceSalesDay(
+        costDay,
+        [
+          { ...bare, sale_date: costDay, product_id: p3 },
+          { ...bare, sale_date: costDay, product_id: p1, qty: -1 },
+          { ...bare, sale_date: costDay, store_id: storeId2, product_id: p3, cost: 1, cost_kind: "supplier_list" },
+        ],
+        runId,
+      );
+      psql(`insert into core.sales_daily (sale_date, store_id, product_id, qty, revenue, origin)
+            values (date '${costDay}', ${storeId2}, ${p1}, 4, 400, 'legacy')`);
+      await db.replaceSaleLinesDay(
+        costDay,
+        [
+          { comax_doc_id: 980011, comax_line_id: 1, sale_date: costDay, store_id: storeId, product_id: p3, qty: 3, revenue: 300, ...blank },
+          { comax_doc_id: 980011, comax_line_id: 2, sale_date: costDay, store_id: storeId, product_id: p3, qty: 1, revenue: 100, ...blank, cost: 7 },
+        ],
+        runId,
+      );
+      expect(await db.fillSalesCosts(before, runId)).toEqual({ salesDaily: 2, saleLines: 1, firstDate: costDay });
+      // לפני שהעלות נכנסה לתוקף: נשאר ריק. עלות רשומה: לא השתנתה. היסטוריה ישנה: לא נגעה.
+      // p3: קנייה אחרונה 55. p1: יש לו ממוצע נע (12.3456), והוא גובר על הקנייה האחרונה.
+      expect(
+        psql(`select string_agg((s.sale_date - date '${day}') || ':' || (s.store_id = ${storeId}) || ':' || (s.product_id = ${p3}) || ':' || coalesce(s.cost::float::text, '-') || ':' || coalesce(s.cost_kind, '-'), ','
+                order by s.sale_date, s.store_id = ${storeId} desc, s.product_id = ${p3} desc)
+              from core.sales_daily s where s.sale_date in (date '${before}', date '${costDay}') and s.product_id in (${p1}, ${p3})`),
+      ).toBe("-1:true:true:-:-,2:true:true:110:last_purchase,2:true:false:-12.35:moving_avg,2:false:true:1:supplier_list,2:false:false:-:-");
+      expect(psql(`select string_agg(l.comax_line_id || ':' || l.cost::float, ',' order by l.comax_line_id) from core.sale_lines l where l.comax_doc_id = 980011`)).toBe("1:165,2:7");
+      // הרצה חוזרת: אין מה להשלים
+      expect(await db.fillSalesCosts(before, runId)).toEqual({ salesDaily: 0, saleLines: 0, firstDate: null });
+      await expect(db.fillSalesCosts(before, runId + 100000)).rejects.toThrow(/not running/);
+      // ניקוי, כדי שהבדיקה תרוץ שוב על אותו מסד
+      psql(`delete from core.sales_daily s where s.sale_date = date '${costDay}' and s.origin = 'legacy' and s.product_id = ${p1};
+            delete from core.product_costs c where c.product_id in (${p1}, ${p3}) and c.cost_kind = 'last_purchase' and c.valid_from <= date '${day}' + 5;`);
+
       const martSteps = await db.refreshMart(day);
       expect(Array.isArray(martSteps) && (martSteps as { step: string }[])[0]?.step).toBe("sales");
       expect(await db.purgeExpired()).toEqual(expect.any(Number));
@@ -733,6 +823,113 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
     // כל הפונקציות שבסכמה נקראו לפחות פעם אחת דרך db/supabase.ts.
     const all = psql(`select string_agg(p.proname, ',' order by p.proname) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'ingest'`);
     expect([...calls].sort().join(",")).toBe(all);
+  });
+
+  it("עלות: המחירון והתעודה נכתבים ל-core.product_costs, המכירות מקבלות עלות, ו-mart מציג רווח", async () => {
+    const db = createSupabaseIngestDb(client);
+    // פריטים ומחסן משלה (95xxx).
+    const masters = {
+      ...MASTERS,
+      "Prt.txt": file(prtRow(95001, "9950000000011", "מוצר עלות 1", 9102, 9147), prtRow(95002, "9950000000028", "מוצר עלות 2", 9103, 9161)),
+      "Store.txt": file([9503, 9591, "סניף עלות"]),
+      "Suppliers.txt": file(supplierRow(95010, 9561, "ספק עלות")),
+    };
+    const run = (files: Record<string, string>) =>
+      runIngest({ db, connectFtp: async () => new MemoryFtp({ ...masters, ...files }) }, { trigger: "manual", today: TODAY, lookbackDays: 0 });
+    // הרצה חוזרת על אותו מסד: מוחקים את מה שהבדיקה כתבה בפעם הקודמת, כולל הקבצים שנחתו (אחרת הם מדולגים כ"לא השתנו").
+    psql(`delete from core.product_costs c using core.products p where p.id = c.product_id and p.comax_item_id in (95001, 95002);
+          delete from raw.files f where f.business_date = date '${TODAY}' and f.kind in ('price_lists_items', 'doc270_lines', 'daily_buy');`);
+    const costs = () =>
+      psql(`select string_agg(p.comax_item_id || ':' || c.cost_kind || ':' || c.valid_from || ':' || c.unit_cost::float || ':' || c.source, ',' order by p.comax_item_id, c.valid_from)
+            from core.product_costs c join core.products p on p.id = c.product_id where p.comax_item_id in (95001, 95002)`);
+    const salesCost = () =>
+      psql(`select string_agg(p.comax_item_id || ':' || coalesce(s.cost::float::text, '-') || ':' || coalesce(s.cost_kind, '-'), ',' order by p.comax_item_id)
+            from core.sales_daily s join core.products p on p.id = s.product_id
+            where s.sale_date = date '${TODAY}' and p.comax_item_id in (95001, 95002)`);
+    const sales = { [`DailySales_${D}.txt`]: file(salesRow(9503, TODAY, 95001, "2.00", "5000.00"), salesRow(9503, TODAY, 95002, "1.00", "300.00")) };
+    const kupa = {
+      [`KupaDoc_Header_${D}.txt`]: file(headerRow(975001, 9503, TODAY, "5300.00", 9501)),
+      [`KupaDoc_Lines_${D}.txt`]: file(lineRow(1, 975001, 95001, "2.00", "5000.00"), lineRow(2, 975001, 95002, "1.00", "300.00")),
+    };
+
+    // ריצה 1: מכירות בלי שום עלות.
+    const first = await run({ ...sales, ...kupa });
+    expect(first.error).toBeNull();
+    expect(salesCost()).toBe("95001:-:-,95002:-:-");
+
+    // ריצה 2: המחירון של היום הגיע. קובצי המכירות לא השתנו ואינם נטענים שוב, והעלות מושלמת.
+    const prices = file(
+      priceRow(4, 95001, TODAY, "2990.0000"),
+      priceRow(5, 95001, TODAY, "2000.0000"),
+      priceRow(5, 95002, TODAY, "180.5000"),
+      priceRow(5, 95999, TODAY, "9.0000"),
+    );
+    const second = await run({ ...sales, ...kupa, [`PriceListsItems_${D}.txt`]: prices });
+    expect(second.error).toBeNull();
+    expect(second.status).toBe("success");
+    expect(costs()).toBe(`95001:last_purchase:${TODAY}:2000:price_list,95002:last_purchase:${TODAY}:180.5:price_list`);
+    expect(salesCost()).toBe("95001:4000:last_purchase,95002:180.5:last_purchase");
+    expect(
+      psql(`select string_agg(l.comax_line_id || ':' || l.cost::float, ',' order by l.comax_line_id) from core.sale_lines l where l.comax_doc_id = 975001`),
+    ).toBe("1:4000,2:180.5");
+    expect(psql(`select parse_status, rows_parsed, line_count from raw.files where kind = 'price_lists_items' and business_date = date '${TODAY}'`)).toBe("parsed|2|4");
+    expect(
+      psql(`select d.revenue::float, d.revenue_costed::float, d.gross_profit::float from mart.sales_daily_store d
+            join core.stores st on st.id = d.store_id where st.comax_code = 9591 and d.sale_date = date '${TODAY}'`),
+    ).toBe("5300|5300|1119.5");
+
+    // ריצה 3: תעודת כניסה של היום, במחיר אחר. היא גוברת על המחירון מיום הכניסה. עלות שכבר רשומה במכירות אינה משתנה.
+    const third = await run({
+      ...sales,
+      ...kupa,
+      [`PriceListsItems_${D}.txt`]: prices,
+      [`Doc270_Lines_${D}.txt`]: file(receiptLineRow(2795101, 1, 95001, "5.0", "2100.0000", "10500.0000", 9515001)),
+      [`DailyBuy_${D}.txt`]: file(dailyBuyRow(9503, TODAY, 95001, "5.0", "10500.0000", 95010)),
+    });
+    expect(third.error).toBeNull();
+    expect(costs()).toBe(`95001:last_purchase:${TODAY}:2100:receipt,95002:last_purchase:${TODAY}:180.5:price_list`);
+    expect(salesCost()).toBe("95001:4000:last_purchase,95002:180.5:last_purchase");
+
+    // ריצה 4: קומקס שכתב את קובץ המכירות. היום נטען מחדש, עם העלות שבתוקף ביום המכירה (זו שבתעודה).
+    const fourth = await run({
+      ...kupa,
+      [`DailySales_${D}.txt`]: file(salesRow(9503, TODAY, 95001, "3.00", "7500.00"), salesRow(9503, TODAY, 95002, "1.00", "300.00")),
+    });
+    expect(fourth.error).toBeNull();
+    expect(salesCost()).toBe("95001:6300:last_purchase,95002:180.5:last_purchase");
+    expect(psql(`select count(*) from raw.ingest_runs where status = 'running'`)).toBe("0");
+  });
+
+  it("הגירה 0036 מוחקת מ-raw רק את קובצי Htnu, עם השורות ובעיות הפענוח שלהם", () => {
+    // ingest.begin_file דוחה את הסוג, ולכן קובץ "שנחת בעבר" נוצר כאן ישירות.
+    const day = addDays(TODAY, -410);
+    psql(`
+      delete from raw.files where business_date = date '${day}' and kind in ('htnu', 'doc270_header');
+      insert into raw.ingest_runs (trigger_source, business_date_from, business_date_to, status, finished_at)
+        values ('manual', date '${day}', date '${day}', 'success', now());
+      with r as (select max(id) as id from raw.ingest_runs),
+      f as (
+        insert into raw.files (run_id, kind, file_name, business_date, sha256, size_bytes, line_count)
+        select r.id, k.kind, k.kind || '_test.txt', date '${day}', repeat('a', 64), 10, 2
+        from r, (values ('htnu'), ('doc270_header')) as k(kind)
+        returning id
+      ),
+      l as (insert into raw.file_lines (file_id, line_no, fields) select f.id, n, array['שורה', n::text] from f, generate_series(1, 2) n returning 1)
+      insert into raw.parse_errors (file_id, line_no, reason) select f.id, 1, 'בדיקה' from f;`);
+    const counts = () =>
+      psql(`select string_agg(k.kind || ':' || (select count(*) from raw.files f where f.kind = k.kind and f.business_date = date '${day}')
+                     || ':' || (select count(*) from raw.file_lines l join raw.files f on f.id = l.file_id where f.kind = k.kind and f.business_date = date '${day}')
+                     || ':' || (select count(*) from raw.parse_errors e join raw.files f on f.id = e.file_id where f.kind = k.kind and f.business_date = date '${day}'), ',' order by k.kind)
+            from (values ('htnu'), ('doc270_header')) as k(kind)`);
+    expect(counts()).toBe("doc270_header:1:2:1,htnu:1:2:1");
+    const others = () => psql(`select count(*) from raw.files where kind <> 'htnu'`);
+    const before = others();
+
+    psql(readFileSync(join(process.cwd(), "supabase/migrations/20261209000036_purge_htnu.sql"), "utf8"));
+    expect(counts()).toBe("doc270_header:1:2:1,htnu:0:0:0");
+    expect(psql(`select count(*) from raw.files where kind = 'htnu'`)).toBe("0");
+    expect(others()).toBe(before);
+    expect(psql(`select is_enabled::text || ':' || (retention_days is null) from raw.file_kinds where kind = 'htnu'`)).toBe("false:true");
   });
 
   it("שם פרמטר שגוי נדחה על ידי המתאם, כמו ב-PostgREST", async () => {

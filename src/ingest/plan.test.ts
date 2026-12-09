@@ -214,9 +214,26 @@ describe("קובצי תעודות שנחתו ולא פוענחו", () => {
   });
 
   it("קובץ שפוענח אינו נמשך שוב, וקובץ אחר שנחת בלבד (אין לו מפענח) אינו נמשך שוב", () => {
-    const files = [f(OLD), f("Htnu_02.11.26.txt")];
-    const done: LandedFile[] = [landed("doc270_lines", "2026-11-02"), { ...landed("htnu", "2026-11-02"), parseStatus: "landed" }];
+    const files = [f(OLD), f("DailyInventory_02.11.26.txt")];
+    const done: LandedFile[] = [landed("doc270_lines", "2026-11-02"), { ...landed("daily_inventory", "2026-11-02"), parseStatus: "landed" }];
     expect(planWork(files, done, options).days).toEqual([]);
+  });
+
+  it("מחירון שנחת לפני שהיה לו מפענח נמשך שוב כל עוד הוא בשרת; מחירון שפוענח לא", () => {
+    const files = [f("PriceListsItems_01.11.26.txt"), f("PriceListsItems_02.11.26.txt")];
+    const done: LandedFile[] = [
+      { ...landed("price_lists_items", "2026-11-01"), parseStatus: "landed" },
+      landed("price_lists_items", "2026-11-02"),
+    ];
+    const plan = planWork(files, done, options);
+    expect(plan.days.map((d) => [d.date, d.files.map((x) => x.kind)])).toEqual([["2026-11-01", ["price_lists_items"]]]);
+  });
+
+  it("Htnu (יומן הנהלת החשבונות) חסום: לא מתוכנן למשיכה, גם כשלא נחת מעולם, ושמו מדווח", () => {
+    expect(identifyFile("Htnu_08.11.26.txt")?.def.handling).toBe("blocked");
+    const plan = planWork([f("Htnu_08.11.26.txt"), f("Htnu_02.11.26.txt")], [], options);
+    expect(plan.days).toEqual([]);
+    expect(plan.blocked).toEqual(["Htnu_08.11.26.txt", "Htnu_02.11.26.txt"]);
   });
 
   it("שמות הקבצים שאינם ברשימת הסוגים מוחזרים ממוינים", () => {

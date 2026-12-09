@@ -20,7 +20,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { FileKind } from "../file-kinds";
 import type { ExistingEmployee, ExistingStore, ExistingSupplier, ProductCostRow } from "../resolve";
 import type { CostKind, RawLine } from "../types";
-import type { DayReplaceResult, IngestDb, LandedFile, ReceiptsWriteResult } from "./port";
+import type { CostFillResult, CostsWriteResult, DayReplaceResult, IngestDb, LandedFile, ReceiptsWriteResult } from "./port";
 
 /** כמה שורות של ישות אב בקריאה אחת. */
 const MASTER_BATCH = 2000;
@@ -338,6 +338,27 @@ export function createSupabaseIngestDb(client: SupabaseClient): IngestDb {
         qty: r.qty,
       }));
       return replaceDay("replace_transfers_day", date, payload, runId);
+    },
+
+    // ── core: עלות ──
+    async upsertProductCosts(date, source, rows, runId): Promise<CostsWriteResult> {
+      // קריאה אחת: כ-9,000 שורות קצרות ביום. הסוג קבוע, כי רק "קנייה אחרונה" אומת.
+      const r = await call<{ written: number; unchanged: number }>("upsert_product_costs", {
+        p_run_id: runId,
+        p_date: date,
+        p_kind: "last_purchase",
+        p_source: source,
+        p_rows: rows,
+      });
+      return { written: Number(r.written), unchanged: Number(r.unchanged) };
+    },
+
+    async fillSalesCosts(fromDate, runId): Promise<CostFillResult> {
+      const r = await call<{ sales_daily: number; sale_lines: number; first_date: string | null }>("fill_sales_costs", {
+        p_run_id: runId,
+        p_from: fromDate,
+      });
+      return { salesDaily: Number(r.sales_daily), saleLines: Number(r.sale_lines), firstDate: r.first_date ?? null };
     },
 
     // ── mart ותחזוקה ──

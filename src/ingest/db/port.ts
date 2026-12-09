@@ -16,8 +16,10 @@ import type {
   SupplierUpsert,
 } from "../resolve";
 import type {
+  CostSource,
   DepartmentRow,
   ParseIssue,
+  ProductCostCoreRow,
   ProductGroupRow,
   ProductSupplierCoreRow,
   RawLine,
@@ -72,6 +74,12 @@ export type DayReplaceResult = { written: number; removed: number };
  * מצביעה עליהן.
  */
 export type ReceiptsWriteResult = { documents: number; lines: number; removedLines: number; keptLines: number };
+
+/** written: שורות עלות שנוספו או עודכנו. unchanged: לא נכתבו, כי העלות לא השתנתה. */
+export type CostsWriteResult = { written: number; unchanged: number };
+
+/** כמה שורות מכירה קיבלו עלות, ומה היום המוקדם ביותר שבו זה קרה (null: אף שורה). */
+export type CostFillResult = { salesDaily: number; saleLines: number; firstDate: string | null };
 
 export interface IngestDb {
   // ── ריצות ──
@@ -147,6 +155,24 @@ export interface IngestDb {
   upsertReceipts(docs: readonly ReceiptDocCore[], runId: number): Promise<ReceiptsWriteResult>;
   /** ההעברות של יום אחד, בהחלפת יום שלם ובאותם כללים כמו המכר: רשימה ריקה נדחית. */
   replaceTransfersDay(date: string, rows: readonly TransferCoreRow[], runId: number): Promise<DayReplaceResult>;
+
+  // ── core: עלות ──
+  /**
+   * עלות "קנייה אחרונה" של יום אחד, מהמחירון או מתעודות הכניסה. שורה נכתבת רק כשהעלות
+   * שונה מהאחרונה שבתוקף באותו יום; באותו יום תעודה גוברת על המחירון. אין מחיקה,
+   * וימים מאוחרים יותר אינם נוגעים. רשימה ריקה נדחית.
+   */
+  upsertProductCosts(
+    date: string,
+    source: CostSource,
+    rows: readonly ProductCostCoreRow[],
+    runId: number,
+  ): Promise<CostsWriteResult>;
+  /**
+   * משלים עלות לשורות מכירה שאין להן, מהתאריך הנתון והלאה, לפי העלות שבתוקף ביום
+   * המכירה. עלות שכבר רשומה אינה משתנה, והיסטוריה מהמערכת הישנה אינה נוגעת.
+   */
+  fillSalesCosts(fromDate: string, runId: number): Promise<CostFillResult>;
 
   // ── mart ותחזוקה ──
   /** מרענן את mart מהתאריך הנתון. מחזיר את פירוט השלבים של mart.refresh_all. */

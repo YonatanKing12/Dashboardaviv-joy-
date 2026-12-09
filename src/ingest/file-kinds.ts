@@ -8,7 +8,7 @@
  *
  *   parse    נוחת ב-raw, מפוענח ונכתב ל-core.
  *   land     נוחת ב-raw כפי שהוא. אין מפענח, כי המבנה לא ידוע או לא מאומת.
- *   blocked  לא יורד מה-FTP בכלל (מידע אישי).
+ *   blocked  לא יורד מה-FTP בכלל (מידע אישי): Customers, Users ו-Htnu.
  *
  * שמות: לפי הזמנת העבודה מול קומקס (מאי 2026) חלק מהקבצים הוזמנו בסדר מילים אחר
  * ממה שנצפה בשרת (Header_KupaDoc מול KupaDoc_Header, Lines_270Doc מול Doc270_Lines,
@@ -88,7 +88,8 @@ export const FILE_KINDS: readonly FileKindDef[] = [
   def("daily_sales", "dated", "parse", ["DailySales_{date}.txt"]),
   def("kupa_doc_header", "dated", "parse", ["KupaDoc_Header_{date}.txt", "Header_KupaDoc_{date}.txt"]),
   def("kupa_doc_lines", "dated", "parse", ["KupaDoc_Lines_{date}.txt", "Lines_KupaDoc_{date}.txt"]),
-  def("price_lists_items", "dated", "land", ["PriceListsItems_{date}.txt"]),
+  // מחירונים: parsers/prices.ts. נקרא רק מחירון 5, "קנייה אחרונה" (העלות); השאר נוחתים בלבד.
+  def("price_lists_items", "dated", "parse", ["PriceListsItems_{date}.txt"]),
   // תנועות בין מחסנים (העברות ותיקוני ספירה), לא תמונת מלאי. אומת מול קבצים; אין לו יעד ב-core.
   def("daily_inventory", "dated", "land", ["DailyInventory_{date}.txt"]),
   // יתרות לפי פריט ומחסן: תמונת המלאי. קובץ אחד לחודש, שקומקס כותב מחדש (ראו SNAPSHOT_KINDS).
@@ -105,9 +106,9 @@ export const FILE_KINDS: readonly FileKindDef[] = [
   // החזרות לספק: parsers/receipts.ts.
   def("hechzer_spk_header", "dated", "parse", ["HechzerSpk_Header_{date}.txt", "Header_HechzerSpk_{date}.txt"]),
   def("hechzer_spk_lines", "dated", "parse", ["HechzerSpk_Lines_{date}.txt", "Lines_HechzerSpk_{date}.txt"]),
-  // יומן הנהלת החשבונות (חובה וזכות). אין לו שימוש, ויש בו שמות לקוחות בעמודת הפרטים:
-  // מומלץ להעביר ל-"blocked" ולכבות במרשם. ההחלטה של בעל המערכת, ועוד לא התקבלה.
-  def("htnu", "dated", "land", ["Htnu_{date}.txt"]),
+  // יומן הנהלת החשבונות (חובה וזכות). חסום כמו Customers ו-Users: בעמודת הפרטים שלו
+  // יש שמות של לקוחות פרטיים, ואין לו שימוש. במרשם הוא מכובה (הגירה 0035).
+  def("htnu", "dated", "blocked", ["Htnu_{date}.txt"]),
 ];
 
 /**
@@ -129,6 +130,12 @@ export const DOCUMENT_KINDS: readonly FileKind[] = [
   "doc470_header",
   "doc470_lines",
 ];
+
+/**
+ * סוגים שקובץ שלהם שנחת ולא פוענח נמשך שוב כל עוד הוא בשרת: קובצי התעודות, והמחירונים
+ * (שנחתו ימים אחדים לפני שהיה להם מפענח, ובלעדיהם לימים האלה אין עלות).
+ */
+export const REPULL_UNPARSED_KINDS: readonly FileKind[] = [...DOCUMENT_KINDS, "price_lists_items"];
 
 /** קובצי התנועות שבלעדיהם יום נחשב חסר. */
 export const REQUIRED_DAILY_KINDS: readonly FileKind[] = ["daily_sales", "kupa_doc_header", "kupa_doc_lines"];

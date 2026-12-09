@@ -164,3 +164,8 @@ export function transferLineRow(
 ) {
   return [paddedDoc(docNumber), lineNo, item, qty, ".0000", ".0000", ".0000", "2", ".0000", docId];
 }
+
+/** שורת PriceListsItems ב-8 עמודות: מחירון, פריט, תאריך הקובץ, מחיר, אותו מחיר שוב, ריק או אפס, ריק או אפס, קבוע. */
+export function priceRow(list: number | string, item: number | string, date: string, price: string, second: string = price) {
+  return [list, item, date, price, second, "", "0", "2"];
+}

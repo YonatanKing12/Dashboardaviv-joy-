@@ -259,3 +259,18 @@ export type TransferCoreRow = {
 export type ProductSupplierCoreRow = { product_id: number; supplier_id: number; is_primary: boolean };
 
 export type UnitCost = { unitCost: number; kind: CostKind };
+
+/** PriceListsItems: שורה של פריט במחירון אחד. */
+export type PriceListItemRow = {
+  lineNo: number;
+  listId: number; // עמודה 1
+  comaxItemId: number; // עמודה 2
+  priceDate: string; // עמודה 3, YYYY-MM-DD
+  price: number; // עמודה 4 (ועמודה 5 זהה לה)
+};
+
+/** מאיפה שורת עלות: המחירון "קנייה אחרונה", או שורת תעודת כניסה. */
+export type CostSource = "price_list" | "receipt";
+
+/** שורה ל-core.product_costs. הסוג, היום והמקור עוברים כפרמטרים של הכתיבה. */
+export type ProductCostCoreRow = { product_id: number; unit_cost: number };

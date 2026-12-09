@@ -27,6 +27,8 @@ import type {
   KupaHeaderRow,
   KupaLineRow,
   ParseIssue,
+  PriceListItemRow,
+  ProductCostCoreRow,
   ProductRow,
   ProductSupplierCoreRow,
   ProductSupplierRow,
@@ -84,6 +86,66 @@ export function unitCostsOn(costs: readonly ProductCostRow[], onDate: string): M
     if (picked) out.set(productId, picked);
   }
   return out;
+}
+
+/**
+ * המחירון "קנייה אחרונה" → שורות ל-core.product_costs (סוג last_purchase), ליום הקובץ.
+ *
+ *   - שורה שהתאריך שלה אינו תאריך הקובץ נדחית: בכל הקבצים שנבדקו התאריך זהה, וקובץ
+ *     שאינו כזה אינו הקובץ שהמבנה שלו אומת.
+ *   - מחיר אפס אינו עלות (אפס במחירון פירושו שאין מחיר). השורה נספרת ואינה נכתבת.
+ *   - פריט שאינו במוצרים נספר ואינו נכתב. לא נוצר לו מוצר זמני: עלות בלי מכירה ובלי
+ *     כרטיס פריט אינה משמשת דבר.
+ */
+export function resolveLastPurchaseCosts(
+  rows: readonly PriceListItemRow[],
+  ctx: { fileDate: string; productIds: IdMap },
+): ResolvedRows<ProductCostCoreRow> & { zeroPrices: number; unknownItems: number } {
+  const out: ProductCostCoreRow[] = [];
+  const issues: ParseIssue[] = [];
+  const unknown: number[] = [];
+  let zeroPrices = 0;
+  for (const row of rows) {
+    if (row.priceDate !== ctx.fileDate) {
+      issues.push(rejected(row.lineNo, `תאריך השורה (${row.priceDate}) שונה מתאריך הקובץ (${ctx.fileDate})`));
+      continue;
+    }
+    if (row.price === 0) {
+      zeroPrices += 1;
+      continue;
+    }
+    const productId = ctx.productIds.get(row.comaxItemId);
+    if (productId === undefined) {
+      unknown.push(row.comaxItemId);
+      continue;
+    }
+    out.push({ product_id: productId, unit_cost: round4(row.price) });
+  }
+  if (unknown.length > 0) {
+    const shown = unknown.slice(0, 20).join(", ");
+    issues.push({
+      lineNo: null,
+      severity: "warning",
+      reason: `${unknown.length} פריטים במחירון אינם ב-Prt.txt, והעלות שלהם לא נכתבה: ${shown}${unknown.length > 20 ? "…" : ""}`,
+    });
+  }
+  return { rows: out, issues, zeroPrices, unknownItems: unknown.length };
+}
+
+/**
+ * העלות שתעודות הכניסה של יום אחד קובעות: עלות היחידה בשורה האחרונה של כל מוצר (לפי
+ * מזהה התעודה ואחריו מספר השורה). החזרות לספק אינן קובעות עלות, ושורה בעלות אפס
+ * (סחורה בלי חיוב) אינה "קנייה אחרונה".
+ */
+export function receiptCosts(docs: readonly ReceiptDocCore[]): ProductCostCoreRow[] {
+  const ordered = docs.filter((d) => d.kind === "receipt").sort((a, b) => a.comax_doc_id - b.comax_doc_id);
+  const byProduct = new Map<number, number>();
+  for (const doc of ordered) {
+    for (const line of [...doc.lines].sort((a, b) => a.line_no - b.line_no)) {
+      if (line.unit_cost > 0) byProduct.set(line.product_id, line.unit_cost);
+    }
+  }
+  return [...byProduct].map(([product_id, unit_cost]) => ({ product_id, unit_cost }));
 }
 
 // ───────────────────────── מכר יומי ─────────────────────────
