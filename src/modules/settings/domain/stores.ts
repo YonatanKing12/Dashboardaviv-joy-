@@ -45,8 +45,8 @@ export const STORE_KINDS: readonly StoreKindInfo[] = [
   },
   {
     kind: "backroom",
-    label: "מחסן מרכזי",
-    effect: "נספר במלאי ומשמש מקור להעברות. לא מופיע בדוחות המכירה של הסניפים.",
+    label: "מחסן של סניף",
+    effect: "נספר במלאי ומקבל סחורה בהעברות כמו סניף. לא מופיע בדוחות המכירה של הסניפים.",
     countsByDefault: true,
     mayCount: true,
     salesPointByDefault: false,
@@ -85,8 +85,8 @@ export const STORE_KINDS: readonly StoreKindInfo[] = [
   },
   {
     kind: "staging",
-    label: "מחסן מעבר",
-    effect: "סחורה בדרך. לא נספר במלאי אלא אם סימנת אחרת.",
+    label: "מחסן מרכזי (מרלו\"ג)",
+    effect: "המקור להעברות לסניפים במסך המחסנים. לא נספר במלאי אלא אם סימנת אחרת.",
     countsByDefault: false,
     mayCount: true,
     salesPointByDefault: false,
