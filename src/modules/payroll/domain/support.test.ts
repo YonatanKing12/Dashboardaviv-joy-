@@ -51,14 +51,14 @@ function ok(i: PayrollInput): PayrollBreakdown {
 describe("תקופה שנסגרה", () => {
   it("העמודות של השורה השמורה תואמות את הפירוט, כולל התקרה", () => {
     const result = ok(input());
-    // 4000 + 500 + 240 + 300 + 200 = 5240, תקרה 5000, +150 −40
+    // 4000 + 500 + 240 + 300 + 200 = 5240, ועוד תוספת 150 = 5390, תקרה 5000, ואז קנס 40
     expect(toResultColumns(result)).toMatchObject({
       base_amount: 4000,
       bonus_amount: 1040,
       direct_bonus: 200,
       additions_amount: 150,
       fines_amount: 40,
-      gross_amount: 5110,
+      gross_amount: 4960,
       was_capped: true,
     });
   });
@@ -73,7 +73,7 @@ describe("תקופה שנסגרה", () => {
     const frozen = toResultColumns(ok(input()));
     const recomputed = ok(input({ rules: RULES.map((r) => ({ ...r, tiers: r.tiers.map((t) => ({ ...t, payout: t.payout * 2 })) })) }));
     const read = fromFrozen(frozen);
-    expect(read.ok && read.total).toBe(5110);
+    expect(read.ok && read.total).toBe(4960);
     expect(recomputed.bonusTotal).not.toBe(frozen.bonus_amount);
   });
 
@@ -94,10 +94,15 @@ describe("הקובץ לרואה החשבון", () => {
   it("הסכום בשורה הוא הסכום שהמנוע החזיר, אחרי תקרה", () => {
     const cells = exportCells(rows[0]!);
     expect(cells).toHaveLength(EXPORT_HEADERS.length);
-    expect(cells[EXPORT_HEADERS.indexOf("סך הכול ברוטו")]).toBe(5110);
-    expect(cells[EXPORT_HEADERS.indexOf("הופחת בגלל תקרה")]).toBe(240);
+    expect(cells[EXPORT_HEADERS.indexOf("סך הכול ברוטו")]).toBe(4960);
+    expect(cells[EXPORT_HEADERS.indexOf("הופחת בגלל תקרה")]).toBe(390);
     expect(cells[EXPORT_HEADERS.indexOf("נסיעות")]).toBe(150);
     expect(cells[EXPORT_HEADERS.indexOf("קנסות")]).toBe(40);
+    // השורה מסתכמת: בסיס + בונוסים + ישיר + תוספות − תקרה − קנסות = סך הכול.
+    const cell = (h: (typeof EXPORT_HEADERS)[number]) => Number(cells[EXPORT_HEADERS.indexOf(h)]);
+    expect(
+      cell("בסיס") + cell("בונוס מיעדים") + cell("בונוס ישיר") + cell("אוכל") + cell("הבראה") + cell("נסיעות") + cell("שונות") - cell("הופחת בגלל תקרה") - cell("קנסות"),
+    ).toBe(cell("סך הכול ברוטו"));
   });
 
   it("עובד שלא חושב מופיע עם הסבר ובלי סכום", () => {

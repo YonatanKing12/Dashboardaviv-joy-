@@ -143,7 +143,7 @@ describe("סגירת תקופה", () => {
     const computed = rows[0]!.outcome;
     if (!computed.ok) throw new Error(computed.message);
     const first = packed.args.p_results[0]!;
-    // 4000 בסיס + 500 בונוס + 200 ישיר = 4700, תקרה 4200, +150 −40
+    // 4000 בסיס + 500 בונוס + 200 ישיר + 150 תוספת = 4850, תקרה 4200, ואז קנס 40
     expect(first).toMatchObject({
       employee_id: 11,
       pay_scope: "agent",
@@ -152,7 +152,7 @@ describe("סגירת תקופה", () => {
       direct_bonus: 200,
       additions_amount: 150,
       fines_amount: 40,
-      gross_amount: 4310,
+      gross_amount: 4160,
       was_capped: true,
     });
     expect(first.gross_amount).toBe(computed.total);

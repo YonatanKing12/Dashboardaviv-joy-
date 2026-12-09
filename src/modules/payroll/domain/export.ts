@@ -5,7 +5,9 @@
  *
  * הפורמט הוא CSV עם BOM, שנפתח באקסל בעברית. העמודות לפי הקובץ הישן
  * (app/api/bonuses/payroll-export), בגיליון אחד במקום שניים, ועם עמודת
- * "הופחת בגלל תקרה" שלא הייתה שם.
+ * "הופחת בגלל תקרה" שלא הייתה שם. העמודה באה אחרי התוספות ולפני הקנסות, כי
+ * התקרה חלה על בסיס, בונוסים ותוספות יחד, והקנסות יורדים אחריה. בכל שורה:
+ * בסיס + בונוסים + בונוס ישיר + תוספות − הופחת בגלל תקרה − קנסות = סך הכול.
  */
 import { summarize, type AdjustmentKind, type PayrollOutcome, type PayScope } from "./payroll";
 
@@ -29,11 +31,11 @@ export const EXPORT_HEADERS = [
   "בסיס",
   "בונוס מיעדים",
   "בונוס ישיר",
-  "הופחת בגלל תקרה",
   "אוכל",
   "הבראה",
   "נסיעות",
   "שונות",
+  "הופחת בגלל תקרה",
   "קנסות",
   "סך הכול ברוטו",
   "הערה",
@@ -61,11 +63,11 @@ export function exportCells(row: ExportRow): Cell[] {
     o.base.amount,
     o.bonusTotal,
     o.directBonus,
-    o.cap.applied ? o.cap.reducedBy : 0,
     sumKind(o, "food"),
     sumKind(o, "recreation"),
     sumKind(o, "travel"),
     sumKind(o, "other"),
+    o.cap.applied ? o.cap.reducedBy : 0,
     o.fines,
     o.total,
     o.warnings.join(" "),

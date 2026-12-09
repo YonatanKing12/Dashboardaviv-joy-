@@ -59,6 +59,20 @@ export function Breakdown({
   ladders?: boolean;
 }) {
   const agorot = !Number.isInteger(result.total);
+  // התוספות הידניות בתוך התקרה, ולכן מוצגות לפניה; הקנסות יורדים אחריה.
+  // תוצאה שהוקפאה לפני 9.12.2026 (בלי cap.checked) חושבה עם תוספות אחרי התקרה, ומוצגת כך.
+  const capIncludesAdditions = result.cap.checked !== undefined;
+  const adjustmentLine = (a: PayrollBreakdown["adjustments"][number], index: number) => (
+    <Line
+      key={`${a.kind}-${index}`}
+      label={ADJUSTMENT_LABELS[a.kind]}
+      explain={a.note ?? undefined}
+      amount={formatShekel(a.kind === "fine" ? -a.amount : a.amount, { agorot: !Number.isInteger(a.amount) })}
+      tone={a.kind === "fine" ? "negative" : undefined}
+    />
+  );
+  const additionLines = result.adjustments.map((a, i) => (a.kind === "fine" ? null : adjustmentLine(a, i)));
+  const fineLines = result.adjustments.map((a, i) => (a.kind === "fine" ? adjustmentLine(a, i) : null));
   return (
     <div className="flex flex-col gap-3">
       <ul className="divide-y divide-line border-y border-line">
@@ -97,24 +111,23 @@ export function Breakdown({
           <Line label="בונוס ישיר" explain="בונוסים על מכירות מסוימות, כפי שהועלו לתקופה." amount={formatShekel(result.directBonus)} />
         ) : null}
 
+        {capIncludesAdditions ? additionLines : null}
+
         {result.cap.applied && result.cap.amount !== null ? (
           <Line
             label="תקרת שכר"
-            explain={`בסיס ובונוסים יחד הגיעו ל-${formatShekel(result.subtotal)}. התקרה לתקופה היא ${formatShekel(result.cap.amount)}.`}
-            amount={formatShekel(-result.cap.reducedBy)}
+            explain={
+              capIncludesAdditions
+                ? `בסיס, בונוסים ותוספות יחד הגיעו ל-${formatShekel(result.cap.checked ?? result.subtotal, { agorot: !Number.isInteger(result.cap.checked ?? result.subtotal) })}. התקרה לתקופה היא ${formatShekel(result.cap.amount)}, ושום דבר לא עולה עליה. קנסות יורדים אחריה.`
+                : `בסיס ובונוסים יחד הגיעו ל-${formatShekel(result.subtotal)}. התקרה לתקופה היא ${formatShekel(result.cap.amount)}.`
+            }
+            amount={formatShekel(-result.cap.reducedBy, { agorot: !Number.isInteger(result.cap.reducedBy) })}
             tone="negative"
           />
         ) : null}
 
-        {result.adjustments.map((a, index) => (
-          <Line
-            key={`${a.kind}-${index}`}
-            label={ADJUSTMENT_LABELS[a.kind]}
-            explain={a.note ?? undefined}
-            amount={formatShekel(a.kind === "fine" ? -a.amount : a.amount, { agorot: !Number.isInteger(a.amount) })}
-            tone={a.kind === "fine" ? "negative" : undefined}
-          />
-        ))}
+        {capIncludesAdditions ? null : additionLines}
+        {fineLines}
 
         <Line label="סך הכול" amount={formatShekel(result.total, { agorot })} tone="strong" />
       </ul>

@@ -31,12 +31,16 @@
  *     הבסיס השעתי ואינו תלוי בימים [שכבה, פורטל].
  *     בסיס מנהל: הבסיס הקבוע האישי אם הוגדר, אחרת בסיס המנהלים של התקופה.
  *  7. בונוס ישיר (המדד b_direct) מתווסף כמו שהוא [מנוע, פורטל].
- *  8. תקרה: בסיס + בונוס מיעדים + בונוס ישיר לא עולים על תקרת סוג השכר של
- *     התקופה. בלי תקרה במסד, אין תקרה [מנוע, פורטל]. התקרה חלה גם על הסכום
- *     לתשלום וגם על הצפי, כאן, ולכן על כל מי שקורא לפונקציה [הנחיה; בישן היא
- *     חלה בפורטל ולא בקובץ לרואה החשבון].
- *     תוספות (אוכל, הבראה, נסיעות, שונות) וקנסות מחושבים אחרי התקרה.
- *     [הכרעה: בפורטל הישן לא היו תוספות, ובמסך הישן לא הייתה תקרה. לאישור.]
+ *  8. תקרה: בסיס + בונוס מיעדים + בונוס ישיר + תוספות ידניות (אוכל, הבראה,
+ *     נסיעות, שונות) לא עולים יחד על תקרת סוג השכר של התקופה. בלי תקרה במסד,
+ *     אין תקרה [מנוע, פורטל]. התקרה חלה גם על הסכום לתשלום וגם על הצפי, כאן,
+ *     ולכן על כל מי שקורא לפונקציה [הנחיה; בישן היא חלה בפורטל ולא בקובץ
+ *     לרואה החשבון].
+ *     [החלטת הבעלים 9.12.2026: "שום דבר לא עולה על התקרה", ולכן התוספות
+ *     הידניות בתוך התקרה. עד אז הן חושבו אחריה.]
+ *     קנסות מופחתים אחרי התקרה, כך שקנס תמיד מקטין את הסכום לתשלום:
+ *     סך הכול = הנמוך מבין התקרה ו-(בסיס + בונוסים + בונוס ישיר + תוספות),
+ *     פחות קנסות. [קנסות אחרי התקרה: הקריאה שלנו להחלטה. לאישור.]
  *  9. הסכום לתשלום מחושב על מה שהושג בפועל. הצפי לסוף החודש מוצג לצידו ואינו
  *     משולם. [הכרעה: המנוע הישן בדק מדרגות מול הצפי בלבד; הפורטל הציג גם
  *     "נצבר" וגם "צפי". בתקופה שהסתיימה השניים זהים. לאישור.]
@@ -44,7 +48,8 @@
  *     לוח"]. הימים הם של התקופה, לא ימי העבודה האישיים [שכבה]. כשעוד לא עבר
  *     יום, הצפי שווה לערך בפועל [פורטל; המנוע החזיר 0]. בסיס שעתי ובונוס ישיר
  *     מוכפלים באותו יחס [שכבה, פורטל, כלל 54]; בסיס קבוע לא.
- * 11. יחס שכר לרווח: צפי השכר (אחרי תקרה, לפני תוספות) חלקי צפי הרווח. מעל הסף
+ * 11. יחס שכר לרווח: צפי השכר בלי תוספות ובלי קנסות (בסיס + בונוסים + בונוס
+ *     ישיר, ולא יותר מהתקרה) חלקי צפי הרווח. [לא השתנה בהחלטת 9.12.2026.] מעל הסף
  *     הצהוב: אזהרה; מעל האדום: התראה; שוויון אינו חריגה [מנוע]. בלי נתון רווח
  *     או בלי ספים בתקופה: אין יחס (לא "תקין").
  * 12. אין גיבוי שקט [הנחיה, מיפוי 4.7]: בלי כללים לעובד, בלי תעריף או בלי בסיס,
@@ -172,20 +177,32 @@ export type PayrollBreakdown = {
   /** סך הבונוס מיעדים (בפועל). */
   bonusTotal: number;
   directBonus: number;
-  /** בסיס + בונוס מיעדים + בונוס ישיר, לפני תקרה. */
+  /** בסיס + בונוס מיעדים + בונוס ישיר, לפני תוספות ולפני תקרה. */
   subtotal: number;
-  cap: { amount: number | null; applied: boolean; reducedBy: number };
+  cap: {
+    amount: number | null;
+    /** הסכום שנבדק מול התקרה (checked) גבוה ממנה. */
+    applied: boolean;
+    /** כמה ירד בגלל התקרה: checked פחות התקרה. 0 כשהתקרה לא חלה. */
+    reducedBy: number;
+    /**
+     * הסכום שנבדק מול התקרה: subtotal ועוד התוספות הידניות (בלי קנסות).
+     * חסר בתוצאה שהוקפאה לפני 9.12.2026: שם התקרה נבדקה מול subtotal לבדו,
+     * והתוספות חושבו אחריה.
+     */
+    checked?: number;
+  };
   additions: number;
   fines: number;
   adjustments: Adjustment[];
-  /** הסכום לתשלום: אחרי תקרה, ועוד תוספות, פחות קנסות. */
+  /** הסכום לתשלום: subtotal ועוד תוספות, לא יותר מהתקרה, ואז פחות קנסות. */
   total: number;
   forecast: {
     base: number;
     bonusTotal: number;
     directBonus: number;
     capApplied: boolean;
-    /** צפי לסוף החודש, אחרי תקרה ואחרי התוספות והקנסות שכבר נרשמו. */
+    /** צפי לסוף החודש: עם התוספות שכבר נרשמו, לא יותר מהתקרה, ואז פחות הקנסות שכבר נרשמו. */
     total: number;
   };
   profitRatio: ProfitRatio | null;
@@ -502,26 +519,30 @@ export function computePayroll(input: PayrollInput): PayrollOutcome {
   const directBonus = round0(Math.max(0, metricOf(metrics, METRIC.directBonus) ?? 0));
   const forecastDirect = round0(directBonus * factor);
 
-  // כלל 8: תקרה.
-  const capAmount = input.rates?.capAmount ?? null;
-  const hasCap = capAmount !== null && capAmount > 0;
-  const subtotal = base.amount + bonusTotal + directBonus;
-  const capApplied = hasCap && subtotal > capAmount;
-  const afterCap = capApplied ? capAmount : subtotal;
-
-  const forecastSubtotal = base.forecast + forecastBonusTotal + forecastDirect;
-  const forecastCapApplied = hasCap && forecastSubtotal > capAmount;
-  const forecastAfterCap = forecastCapApplied ? capAmount : forecastSubtotal;
-
   const adjustments = input.adjustments.filter((a) => Number.isFinite(a.amount) && a.amount > 0);
   const additions = round2(adjustments.filter((a) => a.kind !== "fine").reduce((s, a) => s + a.amount, 0));
   const fines = round2(adjustments.filter((a) => a.kind === "fine").reduce((s, a) => s + a.amount, 0));
+
+  // כלל 8: תקרה. התוספות הידניות בתוך התקרה; הקנסות מופחתים אחריה.
+  const capAmount = input.rates?.capAmount ?? null;
+  const hasCap = capAmount !== null && capAmount > 0;
+  const subtotal = base.amount + bonusTotal + directBonus;
+  const checked = round2(subtotal + additions);
+  const capApplied = hasCap && checked > capAmount;
+  const afterCap = capApplied ? capAmount : checked;
+
+  const forecastSubtotal = base.forecast + forecastBonusTotal + forecastDirect;
+  const forecastChecked = round2(forecastSubtotal + additions);
+  const forecastCapApplied = hasCap && forecastChecked > capAmount;
+  const forecastAfterCap = forecastCapApplied ? capAmount : forecastChecked;
 
   // כלל 11.
   let profitRatio: ProfitRatio | null = null;
   const profit = metricOf(metrics, METRIC.profit);
   if (profit !== null && profit > 0 && period.ratioYellow !== null && period.ratioRed !== null) {
-    const ratio = forecastAfterCap / (profit * factor);
+    // צפי השכר בלי תוספות ובלי קנסות, ולא יותר מהתקרה.
+    const forecastPay = hasCap && forecastSubtotal > capAmount ? capAmount : forecastSubtotal;
+    const ratio = forecastPay / (profit * factor);
     profitRatio = {
       ratio,
       level: ratio > period.ratioRed ? "alert" : ratio > period.ratioYellow ? "warn" : "ok",
@@ -536,17 +557,22 @@ export function computePayroll(input: PayrollInput): PayrollOutcome {
     bonusTotal,
     directBonus,
     subtotal,
-    cap: { amount: hasCap ? capAmount : null, applied: capApplied, reducedBy: capApplied ? subtotal - capAmount : 0 },
+    cap: {
+      amount: hasCap ? capAmount : null,
+      applied: capApplied,
+      reducedBy: capApplied ? round2(checked - capAmount) : 0,
+      checked,
+    },
     additions,
     fines,
     adjustments: [...adjustments],
-    total: round2(afterCap + additions - fines),
+    total: round2(afterCap - fines),
     forecast: {
       base: base.forecast,
       bonusTotal: forecastBonusTotal,
       directBonus: forecastDirect,
       capApplied: forecastCapApplied,
-      total: round2(forecastAfterCap + additions - fines),
+      total: round2(forecastAfterCap - fines),
     },
     profitRatio,
     warnings,

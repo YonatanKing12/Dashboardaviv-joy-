@@ -348,7 +348,7 @@ describe("תקרות (כולל רגרסיית התקרות מהבדיקות הי
   it("תקרת מנהל חלה על הסכום לתשלום, לא רק על הצפי", () => {
     const r = ok(manager({ period: FULL, metrics: huge }));
     expect(r.subtotal).toBe(6000 + 5000 + 50_000);
-    expect(r.cap).toEqual({ amount: 20_000, applied: true, reducedBy: 41_000 });
+    expect(r.cap).toEqual({ amount: 20_000, applied: true, reducedBy: 41_000, checked: 61_000 });
     expect(r.total).toBe(20_000);
     expect(r.forecast.total).toBe(20_000);
   });
@@ -434,7 +434,7 @@ describe("התאמות ידניות", () => {
     expect(r.total).toBe(4000 + 350.5 - 80);
   });
 
-  it("התאמות מחושבות אחרי התקרה", () => {
+  it("תוספות בתוך התקרה, וקנס יורד אחריה", () => {
     const r = ok(
       agent({
         period: FULL,
@@ -446,8 +446,99 @@ describe("התאמות ידניות", () => {
         ],
       }),
     );
-    expect(r.cap.applied).toBe(true);
-    expect(r.total).toBe(3000 + 400 - 50);
+    expect(r.subtotal).toBe(4000);
+    expect(r.cap).toEqual({ amount: 3000, applied: true, reducedBy: 1400, checked: 4400 });
+    expect(r.total).toBe(3000 - 50);
+    expect(r.forecast.total).toBe(3000 - 50);
+  });
+
+  it("עובד מתחת לתקרה שהתוספות מעלות אותו מעליה: נחתך לתקרה", () => {
+    const r = ok(
+      agent({
+        period: FULL,
+        rates: { hourlyRate: 40, baseAmount: null, capAmount: 4200 },
+        metrics: { h100: 100 },
+        adjustments: [
+          { kind: "travel", amount: 250.5, note: null },
+          { kind: "food", amount: 100, note: null },
+        ],
+      }),
+    );
+    expect(r.subtotal).toBe(4000);
+    expect(r.additions).toBe(350.5);
+    expect(r.cap).toEqual({ amount: 4200, applied: true, reducedBy: 150.5, checked: 4350.5 });
+    expect(r.total).toBe(4200);
+    expect(r.forecast.capApplied).toBe(true);
+    expect(r.forecast.total).toBe(4200);
+  });
+
+  it("תוספות שמביאות בדיוק לתקרה, או נשארות מתחתיה: משולמות במלואן", () => {
+    const base = { period: FULL, metrics: { h100: 100 }, adjustments: [{ kind: "travel" as const, amount: 200, note: null }] };
+    const exact = ok(agent({ ...base, rates: { hourlyRate: 40, baseAmount: null, capAmount: 4200 } }));
+    expect(exact.cap.applied).toBe(false);
+    expect(exact.cap.reducedBy).toBe(0);
+    expect(exact.total).toBe(4200);
+    const below = ok(agent({ ...base, rates: { hourlyRate: 40, baseAmount: null, capAmount: 5000 } }));
+    expect(below.cap.applied).toBe(false);
+    expect(below.total).toBe(4200);
+  });
+
+  it("קנס מקטין גם סכום שנחתך לתקרה", () => {
+    const capped = { period: FULL, rates: { hourlyRate: 40, baseAmount: null, capAmount: 3000 }, metrics: { h100: 100 } };
+    const without = ok(agent(capped));
+    const withFine = ok(agent({ ...capped, adjustments: [{ kind: "fine", amount: 120.5, note: null }] }));
+    expect(without.total).toBe(3000);
+    expect(withFine.cap).toEqual(without.cap);
+    expect(withFine.total).toBe(3000 - 120.5);
+  });
+
+  it("בלי תקרה: תוספות וקנסות כמו קודם", () => {
+    const r = ok(
+      agent({
+        period: FULL,
+        metrics: { h100: 100 },
+        adjustments: [
+          { kind: "other", amount: 10_000, note: null },
+          { kind: "fine", amount: 80, note: null },
+        ],
+      }),
+    );
+    expect(r.cap).toEqual({ amount: null, applied: false, reducedBy: 0, checked: 14_000 });
+    expect(r.total).toBe(4000 + 10_000 - 80);
+  });
+
+  it("באמצע החודש התוספות נכנסות גם לתקרת הצפי", () => {
+    const r = ok(
+      agent({
+        rates: { hourlyRate: 40, baseAmount: null, capAmount: 8300 },
+        metrics: { h100: 100 },
+        adjustments: [
+          { kind: "food", amount: 500, note: null },
+          { kind: "fine", amount: 100, note: null },
+        ],
+      }),
+    );
+    // בפועל 4,000 + 500 = 4,500, מתחת לתקרה. צפי 8,000 + 500 = 8,500, מעל 8,300.
+    expect(r.cap.applied).toBe(false);
+    expect(r.total).toBe(4500 - 100);
+    expect(r.forecast.capApplied).toBe(true);
+    expect(r.forecast.total).toBe(8300 - 100);
+  });
+
+  it("יחס השכר לרווח לא מושפע מתוספות ומקנסות", () => {
+    const base = { metrics: { h100: 100, profit: 50_000 }, period: { ...PERIOD, ratioYellow: 0.1, ratioRed: 0.2 } };
+    const plain = ok(agent(base));
+    const adjusted = ok(
+      agent({
+        ...base,
+        adjustments: [
+          { kind: "other", amount: 3000, note: null },
+          { kind: "fine", amount: 700, note: null },
+        ],
+      }),
+    );
+    expect(plain.profitRatio).not.toBeNull();
+    expect(adjusted.profitRatio).toEqual(plain.profitRatio);
   });
 
   it("קנס גדול מהשכר נותן סכום שלילי ולא נבלע", () => {
@@ -583,7 +674,8 @@ describe("אותה פונקציה לכולם", () => {
     );
     const parts = r.base.amount + r.components.reduce((s, c) => s + c.amount, 0) + r.directBonus;
     expect(r.subtotal).toBe(parts);
-    expect(r.total).toBe(parts - r.cap.reducedBy + r.additions - r.fines);
+    expect(r.cap.checked).toBe(parts + r.additions);
+    expect(r.total).toBe(parts + r.additions - r.cap.reducedBy - r.fines);
     // חודש מלא: הצפי והסכום לתשלום זהים.
     expect(r.forecast.total).toBe(r.total);
   });

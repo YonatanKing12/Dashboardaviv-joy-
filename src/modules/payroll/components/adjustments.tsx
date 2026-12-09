@@ -87,7 +87,7 @@ export function Adjustments({
         open={open}
         onClose={close}
         title="התאמה ידנית"
-        description="תוספת מתווספת לסכום; קנס מופחת ממנו. ההתאמה נרשמת ביומן."
+        description="תוספת מתווספת לסכום, עד תקרת השכר. קנס מופחת אחרי התקרה, כך שהוא תמיד מקטין את הסכום. ההתאמה נרשמת ביומן."
         footer={
           <Button
             variant="primary"

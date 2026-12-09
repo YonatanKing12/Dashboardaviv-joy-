@@ -65,7 +65,7 @@ export function RatesForm({ periodId, payScope, rates, locked }: { periodId: num
             <Input numeric disabled={locked} value={base} onChange={(e) => setBase(e.target.value)} />
           </Field>
         )}
-        <Field label="תקרת שכר" hint={cap === "" ? "ריק: בלי תקרה" : undefined}>
+        <Field label="תקרת שכר" hint={cap === "" ? "ריק: בלי תקרה" : "כוללת תוספות ידניות. קנסות יורדים אחריה."}>
           <Input numeric disabled={locked} value={cap} onChange={(e) => setCap(e.target.value)} />
         </Field>
       </div>
