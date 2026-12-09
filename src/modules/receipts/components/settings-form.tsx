@@ -92,8 +92,8 @@ export function SettingsForm({ settings, canEdit, saveAction }: Props) {
       <Field
         label="אחוז מכירה שמתחתיו מתריעים"
         hint={
-          "100: מתריעים על כל שורה שנשארה ממנה אפילו יחידה אחת. 50: רק כשנמכר פחות מחצי." +
-          (settings.minSoldPctStored ? "" : " הערך חסר במסד, ולכן כרגע 100.")
+          "50: מתריעים רק כשנמכר פחות מחצי מהכמות שנכנסה. 100: על כל שורה שנשארה ממנה אפילו יחידה אחת." +
+          (settings.minSoldPctStored ? "" : " הערך חסר במסד, ולכן כרגע 50.")
         }
       >
         <Input numeric disabled={!canEdit} value={minSold} onChange={(e) => setMinSold(e.target.value)} className="max-w-32" />

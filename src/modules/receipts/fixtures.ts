@@ -17,7 +17,7 @@ const SETTING_ROWS = [
   { key: "receipts.return_window_days", value_number: WINDOW_DAYS },
   { key: "receipts.alert_days_before", value_number: ALERT_DAYS },
   { key: "receipts.min_unit_cost", value_number: 1000 },
-  { key: "receipts.min_sold_pct", value_number: 100 },
+  { key: "receipts.min_sold_pct", value_number: 50 },
 ];
 
 export const fixtureSettings: ReceiptSettings = readSettings(SETTING_ROWS);

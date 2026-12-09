@@ -183,7 +183,7 @@
 | `app.receipt_overrides` | שינוי תאריך סוף החלון בתעודה בודדת, עם סיבה | בעלים, קניין | בעלים, קניין |
 | `app.receipt_alerts` (view) | מצב השורה + תאריך אחרון להחזרה + ימים שנותרו + שמות + ההחלטה האחרונה שלא בוטלה (`decision_id`, `decision_action`, `decision_execution`, `decision_by`, `decision_at`, `decision_target_store_id`, `decision_note`, `decision_qty`, `decision_discount_pct`) | — | בעלים, קניין |
 
-ההגדרות של קליטות ורכש נמצאות ב-`app.settings`: `receipts.return_window_days` (14), `receipts.alert_days_before` (3), `receipts.min_unit_cost` (1000), `receipts.min_sold_pct` (100: מתריעים על כל שורה שנשארה ממנה יחידה; ההחלטה העסקית עוד פתוחה), `receipts.status_window_days` (120), ו-`procurement.*`, כולל `procurement.velocity_window_days` (30; מותרים רק 30, 60 ו-90, כי אלה החלונות ש-`mart.product_stats` מחשב).
+ההגדרות של קליטות ורכש נמצאות ב-`app.settings`: `receipts.return_window_days` (14), `receipts.alert_days_before` (3), `receipts.min_unit_cost` (1000), `receipts.min_sold_pct` (50: מתריעים רק כשנמכר פחות מחצי; החלטת הבעלים מ-9/12/2026, הגירה 0028), `receipts.status_window_days` (120), ו-`procurement.*`, כולל `procurement.velocity_window_days` (30; מותרים רק 30, 60 ו-90, כי אלה החלונות ש-`mart.product_stats` מחשב).
 
 ### 2.5 פונקציות כתיבה (`rpc`)
 
@@ -470,7 +470,7 @@
 17. תנועה ידנית מסוג כרטיס אשראי או זיכוי תמיד מקטינה את החוב לספק.
 18. מנהל אינו רואה תאריכי תחילה וסיום עבודה של עובדי הסניף שלו; רק הבעלים והעובד עצמו.
 19. מנהל אינו מסמן שורת העברה כבוצעה; רק בעלים וקניין. ממתין להחלטת בעל המערכת.
-20. `receipts.min_sold_pct` = 100 עד שבעל המערכת יחליט אחרת.
+20. `receipts.min_sold_pct` = 50: הוחלט ב-9/12/2026 (נזרע כ-100, עודכן בהגירה 0028).
 
 **פתוח, מהארכיטקטורה:** אחוז המכירה שפוטר מהתראת קליטה; מועד החיוב לתעודה (אין לו עמודה עדיין); מקור העלות; מבנה קובצי הקליטה.
 

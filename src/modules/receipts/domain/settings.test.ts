@@ -9,17 +9,17 @@ const rows = [
 ];
 
 describe("readSettings", () => {
-  it("קורא את שלושת הערכים שאושרו; אחוז המכירה 100 כשאין לו שורה", () => {
+  it("קורא את שלושת הערכים שאושרו; אחוז המכירה 50 כשאין לו שורה", () => {
     expect(readSettings(rows)).toEqual({
       returnWindowDays: 14,
       alertDaysBefore: 3,
       minUnitCost: 1000,
-      minSoldPct: 100,
+      minSoldPct: 50,
       minSoldPctStored: false,
     });
   });
   it("אחוז מכירה שנשמר במסד גובר על ברירת המחדל, גם כשהוא 0", () => {
-    expect(readSettings([...rows, { key: "receipts.min_sold_pct", value_number: 50 }])).toMatchObject({ minSoldPct: 50, minSoldPctStored: true });
+    expect(readSettings([...rows, { key: "receipts.min_sold_pct", value_number: 100 }])).toMatchObject({ minSoldPct: 100, minSoldPctStored: true });
     expect(readSettings([...rows, { key: "receipts.min_sold_pct", value_number: 0 }])).toMatchObject({ minSoldPct: 0, minSoldPctStored: true });
   });
   it("הגדרה חסרה נשארת חסרה, בלי ערך חלופי", () => {
@@ -32,7 +32,7 @@ describe("readSettings", () => {
 });
 
 describe("validateSettings", () => {
-  const ok = { returnWindowDays: 14, alertDaysBefore: 3, minUnitCost: 1000, minSoldPct: 100 };
+  const ok = { returnWindowDays: 14, alertDaysBefore: 3, minUnitCost: 1000, minSoldPct: 50 };
   it("הערכים שאושרו תקינים", () => {
     expect(validateSettings(ok)).toEqual({ ok: true });
   });
