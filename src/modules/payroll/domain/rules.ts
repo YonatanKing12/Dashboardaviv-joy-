@@ -1,5 +1,5 @@
 /**
- * אימות של מדרגות לפני שמירה, והעתקת כללים לתקופה חדשה.
+ * אימות של מדרגות לפני שמירה, ושמות חודשים.
  *
  * כללים ומקורות:
  *  - סף חיובי, סף ייחודי, ולפחות מדרגה אחת [מיפוי 3.4: מדרגות עם סף ≤ 0 נזרקו,
@@ -8,9 +8,11 @@
  *    תוקן אוטומטית בזמן קריאה (מעל 15% חולק ב-10) [מיפוי 4.37]. כאן אין תיקון
  *    שקט: שיעור מעל MAX_PERCENT_RATE נדחה בשמירה עם הסבר.
  *  - תקופה חדשה מקבלת את הכללים והתעריפים של הקודמת, אבל את מספר הימים מהלוח
- *    [מיפוי 4.6: בישן החודש החדש ירש את מספר הימים של הקודם].
+ *    [מיפוי 4.6: בישן החודש החדש ירש את מספר הימים של הקודם]. הכלל הזה ממומש
+ *    עכשיו במסד, ב-app.open_payroll_period, שפותחת את התקופה ומעתיקה בטרנזקציה
+ *    אחת; כאן נשאר רק מה שהמסך והפעולות עדיין צריכים.
  */
-import { daysInMonthOf, type PayoutKind, type Tier } from "./payroll";
+import type { PayoutKind, Tier } from "./payroll";
 
 /** שיעור בונוס מרבי בקטגוריית אחוז. מעליו כמעט בטוח שזו טעות הקלדה. */
 export const MAX_PERCENT_RATE = 0.5;
@@ -45,22 +47,6 @@ export function nextMonth(month: string): string {
   if (!Number.isInteger(year) || !(monthIndex >= 1 && monthIndex <= 12)) throw new Error(`חודש לא תקין: ${month}`);
   const next = monthIndex === 12 ? { y: year + 1, m: 1 } : { y: year, m: monthIndex + 1 };
   return `${next.y}-${String(next.m).padStart(2, "0")}-01`;
-}
-
-/** השדות של תקופה חדשה. מספר הימים תמיד מהלוח, גם כשמעתיקים מתקופה קודמת. */
-export function newPeriodFields(
-  month: string,
-  previous: { ratioYellow: number | null; ratioRed: number | null } | null,
-): { month: string; days_in_month: number; days_elapsed: number; ratio_yellow: number | null; ratio_red: number | null; status: "draft" } {
-  const normalized = `${month.slice(0, 7)}-01`;
-  return {
-    month: normalized,
-    days_in_month: daysInMonthOf(normalized),
-    days_elapsed: 0,
-    ratio_yellow: previous?.ratioYellow ?? null,
-    ratio_red: previous?.ratioRed ?? null,
-    status: "draft",
-  };
 }
 
 const MONTH_NAMES = ["ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר"];

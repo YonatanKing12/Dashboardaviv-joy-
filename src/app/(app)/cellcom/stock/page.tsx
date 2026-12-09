@@ -23,7 +23,6 @@ export default async function CellcomStockPage() {
         modelLabels={stock.modelLabels}
         branches={lookups.branches}
         isOwner={user.role === "owner"}
-        salesTruncated={stock.salesTruncated}
         loadError={stock.loadError}
       />
     </Page>

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   OTHER_MODEL_VALUE,
   addDays,
+  checkSaleOwner,
   checkVoidReason,
   isIsoDate,
   parseAmount,
@@ -144,5 +145,48 @@ describe("סיבת ביטול", () => {
     expect(checkVoidReason("  ").ok).toBe(false);
     expect(checkVoidReason("הלקוח התחרט")).toEqual({ ok: true, reason: "הלקוח התחרט" });
     expect(checkVoidReason("x".repeat(201)).ok).toBe(false);
+  });
+});
+
+describe("רישום מכירה בשביל עובד (מנהל, בעלים)", () => {
+  it("בלי מגבלת ימים: מכירה ישנה מתקבלת, עתידית ומלפני 2020 לא", () => {
+    const manager = { ...context, maxDaysBack: null };
+    expect(validateSale({ ...good, saleDate: "2026-01-15" }, manager).ok).toBe(true);
+    expect(validateSale({ ...good, saleDate: "2020-01-01" }, manager).ok).toBe(true);
+    expect(validateSale({ ...good, saleDate: "2019-12-31" }, manager)).toMatchObject({ ok: false, errors: { saleDate: expect.any(String) } });
+    expect(validateSale({ ...good, saleDate: "2026-12-10" }, manager).ok).toBe(false);
+    // אותה מכירה אצל סוכן נדחית
+    expect(validateSale({ ...good, saleDate: "2026-01-15" }, context).ok).toBe(false);
+  });
+
+  it("אותו אימות IMEI כמו אצל סוכן", () => {
+    expect(validateSale({ ...good, imei: "490154203237519" }, { ...context, maxDaysBack: null })).toMatchObject({
+      ok: false,
+      errors: { imei: expect.any(String) },
+    });
+  });
+
+  const branchIds = new Set([1, 2]);
+  const employee = { id: 11, storeId: 1, isActive: true };
+
+  it("מנהל: עובד מהסניף שלו, והסניף תמיד שלו גם אם הטופס שלח אחר", () => {
+    expect(checkSaleOwner({ role: "manager", userStoreId: 1, employee, storeId: 2, branchIds })).toEqual({ ok: true, employeeId: 11, storeId: 1 });
+    expect(checkSaleOwner({ role: "manager", userStoreId: 1, employee, storeId: null, branchIds })).toEqual({ ok: true, employeeId: 11, storeId: 1 });
+  });
+
+  it("מנהל: עובד של סניף אחר נדחה, וגם מנהל בלי סניף", () => {
+    expect(checkSaleOwner({ role: "manager", userStoreId: 2, employee, storeId: 2, branchIds })).toMatchObject({ ok: false, errors: { employee: expect.any(String) } });
+    expect(checkSaleOwner({ role: "manager", userStoreId: null, employee, storeId: 1, branchIds })).toMatchObject({ ok: false, errors: { store: expect.any(String) } });
+  });
+
+  it("בעלים: כל סניף מכירה, גם לא הסניף של העובד; סניף חסר או לא מוכר נדחה", () => {
+    expect(checkSaleOwner({ role: "owner", userStoreId: null, employee, storeId: 2, branchIds })).toEqual({ ok: true, employeeId: 11, storeId: 2 });
+    expect(checkSaleOwner({ role: "owner", userStoreId: null, employee, storeId: null, branchIds }).ok).toBe(false);
+    expect(checkSaleOwner({ role: "owner", userStoreId: null, employee, storeId: 94, branchIds }).ok).toBe(false);
+  });
+
+  it("עובד שלא נמצא או שאינו פעיל נדחה", () => {
+    expect(checkSaleOwner({ role: "owner", userStoreId: null, employee: null, storeId: 1, branchIds }).ok).toBe(false);
+    expect(checkSaleOwner({ role: "owner", userStoreId: null, employee: { ...employee, isActive: false }, storeId: 1, branchIds }).ok).toBe(false);
   });
 });

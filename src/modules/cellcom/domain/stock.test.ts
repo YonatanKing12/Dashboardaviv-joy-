@@ -216,6 +216,25 @@ describe("יתרה משוערת", () => {
     expect(s.rows.find((r) => r.modelKey === "m_a")?.byStore[1]?.estimated).toBe(-1);
   });
 
+  it("שורה מסוכמת מהמסד (units) שווה לאותו מספר של מכירות בודדות", () => {
+    const counted = summarizeStock(
+      lines,
+      [{ store_id: 1, model_key: "m_a", units: 2 }, { store_id: 1, model_key: null, units: 3 }, { store_id: 2, model_key: "m_b", units: 4 }],
+      branchOf,
+    );
+    const single = summarizeStock(
+      lines,
+      [
+        ...Array.from({ length: 2 }, () => ({ store_id: 1, model_key: "m_a" })),
+        ...Array.from({ length: 3 }, () => ({ store_id: 1, model_key: null })),
+        ...Array.from({ length: 4 }, () => ({ store_id: 2, model_key: "m_b" })),
+      ],
+      branchOf,
+    );
+    expect(counted).toEqual(single);
+    expect(counted).toMatchObject({ totalSold: 2, salesWithoutModel: 3, salesNotInStock: 4 });
+  });
+
   it("שתי שורות של אותו דגם באותו סניף מתאחדות", () => {
     const s = summarizeStock(
       [

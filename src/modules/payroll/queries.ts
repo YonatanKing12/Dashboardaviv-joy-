@@ -159,6 +159,7 @@ async function readPeriodData(supabase: SupabaseClient, periodId: number): Promi
 
   const metricDefs = rowsOf(defs as Read<MetricDefRow>, "מרשם המדדים");
   const unitOf = new Map(metricDefs.map((d) => [d.key, d.unit]));
+  const metricLabelOf = new Map(metricDefs.map((d) => [d.key, d.label]));
   const categoryRows = rowsOf(categories as Read<BonusCategoryRow>, "קטגוריות הבונוס");
   const categoryOf = new Map(categoryRows.map((c) => [`${c.pay_scope}:${c.key}`, c]));
 
@@ -239,6 +240,8 @@ async function readPeriodData(supabase: SupabaseClient, periodId: number): Promi
       key: c.key,
       payScope: c.pay_scope,
       label: c.label,
+      metricKey: c.metric_key,
+      metricLabel: metricLabelOf.get(c.metric_key) ?? c.metric_key,
       unit: unitOf.get(c.metric_key) ?? "nis",
       payout: c.payout,
     })),
@@ -394,7 +397,9 @@ export async function getRulesScreen(periodId: number | null): Promise<RulesScre
       ? pickPeriod(periods, periodId)
       : (periods.find((p) => p.status === "draft") ?? pickPeriod(periods, null));
   const views = periods.map(toPeriodView);
-  if (!period) return { periods: views, period: null, rates: { agent: null, manager: null }, rules: [], categories: [], stores: [] };
+  if (!period) {
+    return { periods: views, period: null, rates: { agent: null, manager: null }, rules: [], categories: [], metrics: [], stores: [] };
+  }
   const data = await readPeriodData(supabase, period.id);
   return {
     periods: views,
@@ -402,6 +407,7 @@ export async function getRulesScreen(periodId: number | null): Promise<RulesScre
     rates: data.rates,
     rules: data.ruleViews,
     categories: data.categories,
+    metrics: data.metricDefs.map((d) => ({ key: d.key, label: d.label, unit: d.unit, appliesTo: d.applies_to })),
     stores: salesStores(data.stores),
   };
 }

@@ -14,7 +14,6 @@ type Props = {
   /** הסניפים שמוצגים כעמודות. */
   branches: Named[];
   isOwner: boolean;
-  salesTruncated: boolean;
   loadError: boolean;
 };
 
@@ -22,7 +21,7 @@ type Props = {
 const STALE_AFTER_DAYS = 7;
 
 /** מלאי סלקום: הצילום האחרון פחות המכירות מאז, לפי דגם וסניף. */
-export function StockScreen({ snapshot, summary, unmatched, modelLabels, branches, isOwner, salesTruncated, loadError }: Props) {
+export function StockScreen({ snapshot, summary, unmatched, modelLabels, branches, isOwner, loadError }: Props) {
   if (loadError && !snapshot) {
     return (
       <EmptyState icon={<CellcomIcon />} title="המלאי לא נטען">
@@ -141,9 +140,6 @@ export function StockScreen({ snapshot, summary, unmatched, modelLabels, branche
               <span className="num">{formatNumber(summary.salesWithoutModel + summary.salesNotInStock)}</span> מכירות מאז הדוח לא הופחתו
               מהמלאי: הדגם שלהן &quot;אחר&quot;, או שלא נמצא לו מלאי בסניף.
             </li>
-          ) : null}
-          {salesTruncated ? (
-            <li className="text-ink-muted">נרשמו יותר מ-1,000 מכירות מאז הדוח, ולא כולן נספרו. צריך להעלות דוח חדש.</li>
           ) : null}
         </ul>
       </div>

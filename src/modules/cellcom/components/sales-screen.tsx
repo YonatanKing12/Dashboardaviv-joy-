@@ -1,5 +1,5 @@
 import { formatNumber } from "@/lib/format";
-import { Notice, Num, Pager, Section } from "@/ui";
+import { ButtonLink, Notice, Num, Pager, Section } from "@/ui";
 import type { MonthSummary as Summary } from "../domain/commission";
 import type { CellcomSaleRow, Named } from "../types";
 import { MonthSummary } from "./month-summary";
@@ -22,6 +22,8 @@ type Props = {
   filterAction: string;
   filterHidden?: Record<string, string>;
   ratesHref?: string;
+  /** קישור לטופס "מכירה בשביל עובד" (מנהל ובעלים). */
+  newSaleHref?: string;
   hrefForPage: (page: number) => string;
 };
 
@@ -41,7 +43,16 @@ export function SalesScreen(props: Props) {
         isCurrentMonth={props.isCurrentMonth}
         ratesHref={props.isOwner ? props.ratesHref : undefined}
       />
-      <Section title="עסקאות">
+      <Section
+        title="עסקאות"
+        aside={
+          props.newSaleHref ? (
+            <ButtonLink href={props.newSaleHref} variant="secondary" size="sm">
+              רישום מכירה לעובד
+            </ButtonLink>
+          ) : undefined
+        }
+      >
         <SalesFilter
           action={props.filterAction}
           hidden={props.filterHidden}

@@ -9,6 +9,7 @@ import { IMEI_LENGTH, checkImei, cleanImei } from "../domain/imei";
 import { OTHER_MODEL, groupModels, variantOfLabel } from "../domain/model";
 import {
   AGENT_MAX_DAYS_BACK,
+  MIN_SALE_DATE,
   OTHER_MODEL_VALUE,
   PAYMENT_LABELS,
   PAYMENT_TYPES,
@@ -18,15 +19,37 @@ import {
   type SaleInput,
 } from "../domain/sale";
 import type { RecordSaleResult } from "../actions";
-import type { SaleFormModel } from "../types";
+import type { Named, SaleFormModel } from "../types";
 
-type Props = {
+/** מה שנשלח כשמנהל או בעלים רושם מכירה בשביל עובד. */
+export type SaleForEmployeeInput = SaleInput & { employeeId: number; storeId: number | null };
+
+/** רישום בשביל עובד: על שם מי, ולבעלים גם באיזה סניף. */
+export type OnBehalf = {
+  employees: Array<Named & { storeId: number | null }>;
+  /** הסניפים לבחירה, לבעלים. למנהל ריק: הסניף הוא שלו, והשרת קובע אותו. */
+  branches: Named[];
+};
+
+type Common = {
   models: SaleFormModel[];
   /** היום בשעון ישראל, YYYY-MM-DD. */
   today: string;
-  /** פעולת השרת ששומרת את המכירה. */
-  submit: (input: SaleInput) => Promise<RecordSaleResult>;
 };
+
+type Props = Common &
+  (
+    | {
+        onBehalf?: undefined;
+        /** פעולת השרת ששומרת את המכירה של הסוכן המחובר. */
+        submit: (input: SaleInput) => Promise<RecordSaleResult>;
+      }
+    | {
+        onBehalf: OnBehalf;
+        /** פעולת השרת של מנהל ובעלים. נפרדת מזו של הסוכן. */
+        submit: (input: SaleForEmployeeInput) => Promise<RecordSaleResult>;
+      }
+  );
 
 type Saved = { modelText: string; amount: number; imeiTail: string };
 
@@ -34,10 +57,15 @@ type Saved = { modelText: string; amount: number; imeiTail: string };
 const SPLIT_ABOVE = 12;
 
 /**
- * טופס רישום מכירה לסוכן. נבנה לטלפון, באמצע מכירה: ארבעה שדות, כפתור אחד.
- * הסוכן והסניף אינם בטופס; השרת קובע אותם לפי המשתמש המחובר.
+ * טופס רישום מכירה. נבנה לטלפון, באמצע מכירה: ארבעה שדות, כפתור אחד.
+ * אצל סוכן, הסוכן והסניף אינם בטופס; השרת קובע אותם לפי המשתמש המחובר.
+ * עם onBehalf (מנהל, בעלים) נוספים בראש הטופס "על שם מי" ולבעלים גם "סניף", והתאריך
+ * גלוי ובלי מגבלת שבעת הימים. שאר השדות והאימות זהים.
  */
-export function SaleForm({ models, today, submit }: Props) {
+export function SaleForm(props: Props) {
+  const { models, today } = props;
+  const onBehalf = props.onBehalf;
+  const maxDaysBack = onBehalf ? null : AGENT_MAX_DAYS_BACK;
   const groups = useMemo(() => groupModels(models), [models]);
   const split = models.length > SPLIT_ABOVE && groups.length > 1;
   const modelMap = useMemo(() => new Map(models.map((m) => [m.key, m.label])), [models]);
@@ -50,7 +78,9 @@ export function SaleForm({ models, today, submit }: Props) {
   const [imei, setImei] = useState("");
   const [paymentType, setPaymentType] = useState("");
   const [saleDate, setSaleDate] = useState(today);
-  const [showDate, setShowDate] = useState(false);
+  const [showDate, setShowDate] = useState(Boolean(onBehalf));
+  const [employeeId, setEmployeeId] = useState("");
+  const [storeId, setStoreId] = useState("");
   const [errors, setErrors] = useState<Partial<Record<SaleField, string>>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [saved, setSaved] = useState<Saved | null>(null);
@@ -85,6 +115,16 @@ export function SaleForm({ models, today, submit }: Props) {
     chooseModel(options.length === 1 && options[0] ? options[0].key : "");
   }
 
+  function chooseEmployee(value: string) {
+    setEmployeeId(value);
+    // הסניף של העובד הוא ברירת המחדל; בעלים יכול לשנות (עובד שמכר בסניף אחר).
+    const home = onBehalf?.employees.find((e) => String(e.id) === value)?.storeId;
+    const known = home != null && onBehalf?.branches.some((b) => b.id === home);
+    if (known) setStoreId(String(home));
+    setErrors((current) => ({ ...current, employee: undefined, ...(known ? { store: undefined } : {}) }));
+  }
+
+  // "מכירה נוספת" אחרי רישום בשביל עובד משאירה את העובד והסניף: מקלידים כמה מכירות ברצף.
   function reset() {
     setFamily("");
     setModel("");
@@ -94,7 +134,7 @@ export function SaleForm({ models, today, submit }: Props) {
     setImei("");
     setPaymentType("");
     setSaleDate(today);
-    setShowDate(false);
+    setShowDate(Boolean(onBehalf));
     setErrors({});
     setFormError(null);
     setSaved(null);
@@ -103,11 +143,16 @@ export function SaleForm({ models, today, submit }: Props) {
   function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const input: SaleInput = { model, otherText, amount, imei, paymentType, saleDate };
-    const local = validateSale(input, { today, models: modelMap });
-    if (!local.ok) {
-      setErrors(local.errors);
+    const local = validateSale(input, { today, models: modelMap, maxDaysBack });
+    const who: Partial<Record<SaleField, string>> = {};
+    if (onBehalf && employeeId === "") who.employee = "צריך לבחור על שם מי המכירה";
+    if (onBehalf && onBehalf.branches.length > 0 && storeId === "") who.store = "צריך לבחור באיזה סניף נמכר";
+    if (!local.ok || Object.keys(who).length > 0) {
+      const found = { ...(local.ok ? {} : local.errors), ...who };
+      setErrors(found);
       setFormError(null);
-      if (local.errors.saleDate) setShowDate(true);
+      if (found.saleDate) setShowDate(true);
+      if (who.employee || who.store) topRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
       return;
     }
     setErrors({});
@@ -115,7 +160,9 @@ export function SaleForm({ models, today, submit }: Props) {
     startTransition(async () => {
       let result: RecordSaleResult;
       try {
-        result = await submit(input);
+        result = props.onBehalf
+          ? await props.submit({ ...input, employeeId: Number(employeeId), storeId: storeId === "" ? null : Number(storeId) })
+          : await props.submit(input);
       } catch {
         result = { ok: false, message: "אין חיבור לשרת. המכירה לא נשמרה; כדאי לנסות שוב" };
       }
@@ -126,6 +173,7 @@ export function SaleForm({ models, today, submit }: Props) {
         setErrors(result.errors ?? {});
         setFormError(result.errors && Object.keys(result.errors).length > 0 ? null : result.message);
         if (result.errors?.saleDate) setShowDate(true);
+        if (result.errors?.employee || result.errors?.store) topRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
       }
     });
   }
@@ -139,6 +187,11 @@ export function SaleForm({ models, today, submit }: Props) {
         <div>
           <h2 className="text-xl font-bold text-accent-ink">המכירה נשמרה</h2>
           <p className="mt-1 text-ink">{saved.modelText}</p>
+          {onBehalf ? (
+            <p className="mt-0.5 text-sm text-ink-muted">
+              על שם {onBehalf.employees.find((e) => String(e.id) === employeeId)?.name ?? "העובד"}, <bdi className="num">{formatDate(saleDate)}</bdi>
+            </p>
+          ) : null}
           <p className="mt-0.5 text-sm text-ink-muted">
             <bdi className="num">{formatShekel(saved.amount)}</bdi>, IMEI שמסתיים ב-<bdi className="num">{saved.imeiTail}</bdi>
           </p>
@@ -155,6 +208,40 @@ export function SaleForm({ models, today, submit }: Props) {
   return (
     <div ref={topRef} className="scroll-mt-24">
       <form onSubmit={onSubmit} noValidate className="flex flex-col gap-5">
+        {onBehalf ? (
+          <>
+            <Field label="על שם מי המכירה" error={errors.employee}>
+              <Select value={employeeId} onChange={(e) => chooseEmployee(e.target.value)} className={bigControl}>
+                <option value="">בחירת עובד</option>
+                {onBehalf.employees.map((employee) => (
+                  <option key={employee.id} value={employee.id}>
+                    {employee.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {onBehalf.branches.length > 0 ? (
+              <Field label="באיזה סניף נמכר" error={errors.store}>
+                <Select
+                  value={storeId}
+                  onChange={(e) => {
+                    setStoreId(e.target.value);
+                    clearError("store");
+                  }}
+                  className={bigControl}
+                >
+                  <option value="">בחירת סניף</option>
+                  {onBehalf.branches.map((branch) => (
+                    <option key={branch.id} value={branch.id}>
+                      {branch.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            ) : null}
+          </>
+        ) : null}
+
         {split ? (
           <>
             <Field label="דגם" error={family === "" || isOther ? errors.model : null}>
@@ -292,11 +379,11 @@ export function SaleForm({ models, today, submit }: Props) {
         </fieldset>
 
         {showDate ? (
-          <Field label="תאריך המכירה" error={errors.saleDate}>
+          <Field label="תאריך המכירה" error={errors.saleDate} hint={onBehalf ? "אפשר לבחור גם תאריך ישן" : undefined}>
             <Input
               type="date"
               value={saleDate}
-              min={addDays(today, -AGENT_MAX_DAYS_BACK)}
+              min={maxDaysBack === null ? MIN_SALE_DATE : addDays(today, -maxDaysBack)}
               max={today}
               onChange={(e) => {
                 setSaleDate(e.target.value);

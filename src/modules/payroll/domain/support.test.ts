@@ -5,7 +5,7 @@ import { fromFrozen, toResultColumns } from "./frozen";
 import { matchUpload, parseAmount, parseMetricsTable, type MetricDef } from "./metrics-upload";
 import { computePayroll, summarize, type BonusRule, type PayrollBreakdown, type PayrollInput } from "./payroll";
 import { portalSummary } from "./portal";
-import { checkTiers, monthLabel, newPeriodFields, nextMonth } from "./rules";
+import { checkTiers, monthLabel, nextMonth } from "./rules";
 
 const RULES: BonusRule[] = [
   {
@@ -172,18 +172,6 @@ describe("אימות מדרגות", () => {
 });
 
 describe("תקופה חדשה", () => {
-  it("מספר הימים מהלוח, גם כשמעתיקים מתקופה של 31 יום", () => {
-    expect(newPeriodFields("2026-11-01", { ratioYellow: 0.16, ratioRed: 0.18 })).toEqual({
-      month: "2026-11-01",
-      days_in_month: 30,
-      days_elapsed: 0,
-      ratio_yellow: 0.16,
-      ratio_red: 0.18,
-      status: "draft",
-    });
-    expect(newPeriodFields("2027-02", null).days_in_month).toBe(28);
-  });
-
   it("החודש הבא, כולל מעבר שנה", () => {
     expect(nextMonth("2026-11-01")).toBe("2026-12-01");
     expect(nextMonth("2026-12-01")).toBe("2027-01-01");

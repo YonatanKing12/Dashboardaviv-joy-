@@ -16,13 +16,15 @@ import { xlsxBytesToTableText } from "@/lib/excel";
 import { LEGACY_XLS_MESSAGE, MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL, sniffFileKind } from "@/lib/upload";
 import { createServerSupabase } from "@/lib/supabase/server";
 import { keyForText, matchModel } from "./domain/model";
-import { checkVoidReason, isIsoDate, parseAmount, todayInIsrael, validateSale, type SaleField } from "./domain/sale";
-import { decodeStockBytes, parseStockText } from "./domain/stock";
+import { checkSaleOwner, checkVoidReason, isIsoDate, parseAmount, todayInIsrael, validateSale, type SaleField } from "./domain/sale";
+import { decodeStockBytes, parseStockText, stockSnapshotArgs } from "./domain/stock";
 import type { ActionResult } from "./types";
 
 const GENERIC_ERROR = "השמירה נכשלה. כדאי לנסות שוב, ואם זה חוזר לפנות למנהל המערכת";
 const UNIQUE_VIOLATION = "23505";
 const FOREIGN_KEY_VIOLATION = "23503";
+const NOT_ALLOWED = "42501";
+const INVALID_PARAMETER = "22023";
 const DISTRIBUTOR_SETTING_KEY = "cellcom.distributor_supplier_id";
 
 function revalidateCellcom() {
@@ -98,6 +100,106 @@ export async function recordSale(input: unknown): Promise<RecordSaleResult> {
       entity: "app.cellcom_sales",
       entityId: String(row.id),
       summary: "נרשמה מכירת סלקום",
+    });
+  } catch {
+    // נשען על הטריגר.
+  }
+
+  revalidateCellcom();
+  return {
+    ok: true,
+    sale: { id: row.id, modelText: checked.sale.model_text, amount: checked.sale.amount, imeiTail: checked.sale.serial.slice(-4) },
+  };
+}
+
+// ───────────────────────── רישום מכירה בשביל עובד (מנהל, בעלים) ─────────────────────────
+
+const saleForEmployeeSchema = saleSchema.extend({
+  employeeId: z.number().int().positive(),
+  storeId: z.union([z.number().int().positive(), z.null()]).optional(),
+});
+
+/**
+ * מנהל או בעלים רושם מכירה בשביל עובד: מכירה ישנה, או סוכן שלא רשם. פעולה נפרדת מזו של
+ * הסוכן, עם שומר משלה: כך אין דרך שבה סוכן שולח מזהה של עובד אחר, כי recordSale בכלל
+ * לא קורא מזהה עובד מהקלט.
+ * מנהל: רק עובד פעיל של הסניף שלו, והסניף נלקח מהמשתמש ולא מהטופס. בעלים: כל עובד פעיל
+ * ובכל סניף מכירה. אותו אימות כמו אצל הסוכן (דגם, סכום, IMEI, תשלום), בלי מגבלת שבעת הימים.
+ * מדיניות ה-RLS אוכפת את אותו דבר במסד (0017: cellcom_sales_manager_insert, cellcom_sales_owner).
+ */
+export async function recordSaleForEmployee(input: unknown): Promise<RecordSaleResult> {
+  const user = await requireRole("owner", "manager");
+  const parsed = saleForEmployeeSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, message: "הטופס לא נשלח כמו שצריך. כדאי לרענן את המסך ולנסות שוב" };
+  const role = user.role === "owner" ? "owner" : "manager";
+
+  const supabase = await createServerSupabase();
+  const [models, employee, stores] = await Promise.all([
+    supabase
+      .schema("app")
+      .from("cellcom_models")
+      .select("key, label")
+      .eq("is_active", true)
+      .returns<Array<{ key: string; label: string }>>(),
+    supabase
+      .schema("mart")
+      .from("employees")
+      .select("id, store_id, is_active")
+      .eq("id", parsed.data.employeeId)
+      .maybeSingle<{ id: number; store_id: number | null; is_active: boolean }>(),
+    supabase
+      .schema("mart")
+      .from("stores")
+      .select("id, is_sales_point, is_active")
+      .returns<Array<{ id: number; is_sales_point: boolean; is_active: boolean }>>(),
+  ]);
+  if (models.error || employee.error || stores.error) return { ok: false, message: GENERIC_ERROR };
+
+  const owner = checkSaleOwner({
+    role,
+    userStoreId: user.branchId,
+    employee: employee.data ? { id: employee.data.id, storeId: employee.data.store_id, isActive: employee.data.is_active } : null,
+    storeId: parsed.data.storeId ?? null,
+    branchIds: new Set((stores.data ?? []).filter((s) => s.is_sales_point && s.is_active).map((s) => s.id)),
+  });
+  const checked = validateSale(parsed.data, {
+    today: todayInIsrael(),
+    models: new Map((models.data ?? []).map((m) => [m.key, m.label])),
+    maxDaysBack: null,
+  });
+  if (!owner.ok || !checked.ok) {
+    return { ok: false, message: "יש שדות שצריך לתקן", errors: { ...(checked.ok ? {} : checked.errors), ...(owner.ok ? {} : owner.errors) } };
+  }
+
+  const { data: row, error } = await supabase
+    .schema("app")
+    .from("cellcom_sales")
+    .insert({ ...checked.sale, employee_id: owner.employeeId, store_id: owner.storeId, status: "active" })
+    .select("id")
+    .single<{ id: number }>();
+
+  if (error) {
+    if (error.code === UNIQUE_VIOLATION) {
+      return {
+        ok: false,
+        message: "המכשיר הזה כבר רשום כמכירה",
+        errors: { imei: "ה-IMEI הזה כבר רשום כמכירה פעילה. אפשר למצוא אותה ברשימת העסקאות; אם היא שגויה, מבטלים אותה ורושמים מחדש" },
+      };
+    }
+    if (error.code === NOT_ALLOWED) return { ok: false, message: "אין לך הרשאה לרשום מכירה בסניף הזה" };
+    if (error.code === FOREIGN_KEY_VIOLATION) return { ok: false, message: "העובד, הסניף או הדגם שנבחרו כבר לא קיימים. כדאי לרענן את המסך" };
+    return { ok: false, message: GENERIC_ERROR };
+  }
+
+  // המכירה כבר נשמרה, והטריגר במסד רשם את השורה ביומן (כולל מי הקליד). כישלון ברישום
+  // הנוסף לא מבטל אותה, כי ניסיון חוזר היה נתקל ב-IMEI כפול.
+  try {
+    await writeAudit(supabase, {
+      action: "cellcom_sale.create_for_employee",
+      entity: "app.cellcom_sales",
+      entityId: String(row.id),
+      summary: `מכירת סלקום נרשמה בידי ${role === "owner" ? "הבעלים" : "מנהל הסניף"} בשביל עובד`,
+      meta: { employee_id: owner.employeeId, store_id: owner.storeId, sale_date: checked.sale.sale_date },
     });
   } catch {
     // נשען על הטריגר.
@@ -383,7 +485,8 @@ export type UploadStockResult = ActionResult<{ items: number; unmatched: number;
 
 /**
  * מעלה דוח מלאי סלקום: הדוח כפי שיורד מקומקס, קובץ אקסל (xlsx) או CSV. אותו קובץ לא נטען פעמיים.
- * הצילום והשורות נכתבים בשתי קריאות; אם השורות נכשלות, הצילום נמחק.
+ * הצילום וכל שורותיו נכתבים בקריאה אחת ל-app.save_cellcom_stock_snapshot: הכול או כלום,
+ * בלי צילום שנשאר בלי שורות.
  */
 export async function uploadStock(formData: FormData): Promise<UploadStockResult> {
   await requireRole("owner");
@@ -423,32 +526,13 @@ export async function uploadStock(formData: FormData): Promise<UploadStockResult
   const snapshotDate = stock.snapshotDate ?? todayInIsrael();
   if (snapshotDate > todayInIsrael()) return { ok: false, message: "תאריך הדוח בקובץ עתידי. כדאי לבדוק את הקובץ" };
 
-  const { data: snapshot, error: snapshotError } = await supabase
-    .schema("app")
-    .from("cellcom_stock_snapshots")
-    .insert({
-      snapshot_date: snapshotDate,
-      source_file: file.name.slice(0, 200) || "קובץ מלאי",
-      source_hash: createHash("sha256").update(bytes).digest("hex"),
-      total_qty: Math.max(0, stock.totalQty),
-      total_value: Math.max(0, stock.totalValue),
-    })
-    .select("id")
-    .single<{ id: number }>();
-  if (snapshotError) {
-    return {
-      ok: false,
-      message: snapshotError.code === UNIQUE_VIOLATION ? "הקובץ הזה כבר הועלה. אין צורך להעלות אותו שוב" : GENERIC_ERROR,
-    };
-  }
-
   let unmatched = 0;
-  const rows = stock.items.map((item) => {
+  const items = stock.items.map((item) => {
     const match = matchModel(item.itemName, catalog, aliasMap);
     if (match.modelKey === null) unmatched++;
     return {
-      snapshot_id: snapshot.id,
-      store_id: storeByCode.get(item.warehouseCode),
+      // כל המחסנים נבדקו למעלה מול הרשימה, ולכן המזהה קיים.
+      store_id: storeByCode.get(item.warehouseCode) as number,
       sku: item.sku,
       item_name: item.itemName,
       model_key: match.modelKey,
@@ -456,12 +540,29 @@ export async function uploadStock(formData: FormData): Promise<UploadStockResult
       unit_price: item.unitPrice,
     };
   });
-  const { error: itemsError } = await supabase.schema("app").from("cellcom_stock_items").insert(rows);
-  if (itemsError) {
-    await supabase.schema("app").from("cellcom_stock_snapshots").delete().eq("id", snapshot.id);
-    return { ok: false, message: "שמירת שורות המלאי נכשלה, והקובץ לא נקלט. כדאי לנסות שוב" };
+  if (items.length === 0) return { ok: false, message: "בקובץ אין שורות מלאי. כדאי לבדוק שנבחר הקובץ הנכון" };
+
+  const { error } = await supabase.schema("app").rpc(
+    "save_cellcom_stock_snapshot",
+    stockSnapshotArgs({
+      snapshotDate,
+      sourceFile: file.name.slice(0, 200) || "קובץ מלאי",
+      sourceHash: createHash("sha256").update(bytes).digest("hex"),
+      totalQty: stock.totalQty,
+      totalValue: stock.totalValue,
+      items,
+    }),
+  );
+  if (error) {
+    if (error.code === UNIQUE_VIOLATION) {
+      return { ok: false, message: "הקובץ הזה כבר הועלה, והמלאי שבו כבר במערכת. אין צורך להעלות אותו שוב. אם המלאי השתנה, מורידים דוח חדש מקומקס ומעלים אותו" };
+    }
+    if (error.code === INVALID_PARAMETER) return { ok: false, message: "תאריך הדוח בקובץ עתידי, או שאין בו שורות מלאי. כדאי לבדוק את הקובץ" };
+    if (error.code === NOT_ALLOWED) return { ok: false, message: "רק בעל העסק רשאי להעלות דוח מלאי" };
+    if (error.code === FOREIGN_KEY_VIOLATION) return { ok: false, message: "אחד המחסנים או הדגמים בקובץ כבר לא קיים במערכת. הקובץ לא נקלט; כדאי לרענן ולנסות שוב" };
+    return { ok: false, message: "שמירת המלאי נכשלה, והקובץ לא נקלט. כדאי לנסות שוב" };
   }
 
   revalidateCellcom();
-  return { ok: true, items: rows.length, unmatched, skipped: stock.skippedRows, snapshotDate };
+  return { ok: true, items: items.length, unmatched, skipped: stock.skippedRows, snapshotDate };
 }

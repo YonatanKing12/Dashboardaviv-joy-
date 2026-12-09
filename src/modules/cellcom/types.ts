@@ -65,6 +65,47 @@ export type CellcomStockItemRow = {
   unit_price: number;
 };
 
+/** app.cellcom_yearly (0023): מכירות פעילות לשנה ולסניף. commission ו-units_without_rate ריקים למי שאינו בעלים. */
+export type CellcomYearlyRow = {
+  year: number;
+  store_id: number;
+  units: number;
+  amount: number;
+  commission: number | null;
+  units_without_rate: number | null;
+};
+
+/** app.cellcom_monthly_by_agent (0023): מכירות פעילות לחודש, סניף וסוכן. */
+export type CellcomMonthlyAgentRow = {
+  month: string;
+  store_id: number;
+  employee_id: number;
+  units: number;
+  amount: number;
+  commission: number | null;
+  units_without_rate: number | null;
+  active_days: number;
+  sale_days: string[];
+};
+
+/** app.cellcom_sales_since_snapshot (0023): מכירות פעילות אחרי תאריך הצילום האחרון, לפי מחסן ודגם. */
+export type CellcomSalesSinceRow = {
+  snapshot_id: number;
+  snapshot_date: string;
+  store_id: number;
+  model_key: string | null;
+  units: number;
+};
+
+/** app.cellcom_distributor_credits_yearly (0027): הודעות הזיכוי המאושרות מהמפיץ, לשנה. בעלים בלבד. */
+export type CellcomDistributorCreditsRow = {
+  year: number;
+  supplier_id: number;
+  documents: number;
+  amount: number;
+  last_credit_date: string | null;
+};
+
 /** mart.stores (חלקי) */
 export type StoreRow = {
   id: number;

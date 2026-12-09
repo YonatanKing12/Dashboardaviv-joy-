@@ -285,7 +285,11 @@ export type StockLine = {
 };
 
 /** מכירה פעילה שנרשמה אחרי תאריך הצילום. */
-export type SaleSince = { store_id: number; model_key: string | null };
+/**
+ * מכירות מאז הצילום, לפי מחסן ודגם: שורה של app.cellcom_sales_since_snapshot, שהמסד כבר ספר
+ * (units). בלי units השורה היא מכירה אחת.
+ */
+export type SaleSince = { store_id: number; model_key: string | null; units?: number };
 
 export type StockByStore = { storeId: number; qty: number; sold: number; estimated: number };
 
@@ -350,16 +354,18 @@ export function summarizeStock(
   let salesWithoutModel = 0;
   let salesNotInStock = 0;
   for (const sale of salesSince) {
+    const units = sale.units ?? 1;
+    if (units <= 0) continue;
     if (sale.model_key === null) {
-      salesWithoutModel++;
+      salesWithoutModel += units;
       continue;
     }
     const cell = models.get(sale.model_key)?.cells.get(branchOf.get(sale.store_id) ?? sale.store_id);
     if (!cell) {
-      salesNotInStock++;
+      salesNotInStock += units;
       continue;
     }
-    cell.sold++;
+    cell.sold += units;
   }
 
   const rows: StockModelRow[] = [];
@@ -416,4 +422,46 @@ export function daysSince(isoDate: string, today: string): number {
   const a = new Date(`${isoDate}T00:00:00Z`).getTime();
   const b = new Date(`${today}T00:00:00Z`).getTime();
   return Math.max(0, Math.round((b - a) / 86_400_000));
+}
+
+// ───────────────────────── שמירה ─────────────────────────
+
+/** שורה אחת ב-p_items של app.save_cellcom_stock_snapshot. */
+export type SnapshotItem = {
+  store_id: number;
+  sku: string;
+  item_name: string;
+  model_key: string | null;
+  qty: number;
+  unit_price: number;
+};
+
+/**
+ * הפרמטרים של app.save_cellcom_stock_snapshot (0023_cellcom.sql), שכותבת את הצילום ואת
+ * כל שורותיו יחד. השמות חייבים להיות זהים לאלה שב-SQL; הבדיקה משווה מול קובץ ההגירה.
+ * סך הכמות והשווי אינם שליליים (אילוץ בטבלה), גם אם בקובץ יש שורות שליליות.
+ */
+export function stockSnapshotArgs(input: {
+  snapshotDate: string;
+  sourceFile: string;
+  sourceHash: string;
+  totalQty: number;
+  totalValue: number;
+  items: readonly SnapshotItem[];
+}) {
+  return {
+    p_snapshot_date: input.snapshotDate,
+    p_source_file: input.sourceFile,
+    p_source_hash: input.sourceHash,
+    p_total_qty: Math.max(0, Math.round(input.totalQty)),
+    p_total_value: Math.max(0, Math.round(input.totalValue * 100) / 100),
+    p_items: input.items.map((item) => ({
+      store_id: item.store_id,
+      sku: item.sku,
+      item_name: item.item_name,
+      model_key: item.model_key,
+      qty: item.qty,
+      unit_price: item.unit_price,
+    })),
+  };
 }

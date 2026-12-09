@@ -7,9 +7,12 @@
  * (בלי סכומי שכר בתקציר), ורענון המסכים. התוצאה היא הודעה בעברית, לא שגיאה גולמית.
  *
  * המסד הוא המקור היחיד לכללים ולתעריפים; אין כאן ערכי ברירת מחדל לשכר.
- * אף כתיבה כאן לא הורצה מול מסד. שלוש פעולות כותבות ליותר מטבלה אחת בלי
- * טרנזקציה (פתיחת תקופה, שמירת כלל, סגירת תקופה); הסדר נבחר כך שכישלון באמצע
- * לא ישאיר מצב שמשנה שכר בשקט, והן מסומנות בהערה. עדיף להעביר אותן לפונקציות במסד.
+ *
+ * שלוש הפעולות שכותבות ליותר מטבלה אחת (פתיחת תקופה, שמירת כלל עם המדרגות,
+ * סגירת תקופה) הן קריאה אחת לפונקציה במסד, שמבצעת הכול או כלום ורושמת ביומן
+ * בעצמה, באותה טרנזקציה (0024_payroll_functions.sql). לכן אין בהן writeAudit,
+ * ואין בהן מצב ביניים לנקות. האריזה לפרמטרים ותרגום השגיאות: domain/db-calls.ts.
+ * אף כתיבה כאן לא הורצה מול מסד מחובר לאפליקציה.
  */
 import { revalidatePath } from "next/cache";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -17,11 +20,12 @@ import { z } from "zod";
 import { writeAudit } from "@/lib/audit";
 import { requireModule, requireRole } from "@/lib/auth";
 import { createServerSupabase } from "@/lib/supabase/server";
-import { toResultColumns } from "./domain/frozen";
-import { daysElapsedFor } from "./domain/payroll";
-import { checkTiers, monthLabel, newPeriodFields } from "./domain/rules";
+import { checkCategoryLabel, checkPayoutChange, metricFitsScope, nextCategoryKey, nextSortOrder, type MetricAppliesTo } from "./domain/categories";
+import { closePeriodArgs, explainCloseError, explainOpenError, explainRuleError, openPeriodArgs, saveRuleArgs } from "./domain/db-calls";
+import { daysElapsedFor, type PayoutKind } from "./domain/payroll";
+import { checkTiers, monthLabel } from "./domain/rules";
 import { getPayrollScreen } from "./queries";
-import { toNumber, type ActionResult, type BonusRuleRow, type PeriodRateRow, type PeriodRow } from "./types";
+import type { ActionResult, PeriodRow } from "./types";
 
 const id = z.coerce.number().int().positive();
 const money = z.coerce.number().finite().min(0).max(10_000_000);
@@ -66,108 +70,21 @@ const createPeriodSchema = z.object({
 });
 
 /**
- * פותח תקופה חדשה כטיוטה. מספר הימים נגזר מהלוח ולא מועתק מהתקופה הקודמת.
- * עם copyFromPrevious מועתקים התעריפים, התקרות, ספי היחס, הכללים והמדרגות של
- * התקופה האחרונה שלפניה.
- * לא בטרנזקציה: אם ההעתקה נכשלת באמצע, התקופה החדשה נמחקת (והמחיקה גוררת את מה
- * שכבר הועתק), כך שלא נשארת תקופה עם חצי מהכללים.
+ * פותח תקופה חדשה כטיוטה, בקריאה אחת ל-app.open_payroll_period: התקופה, ועם
+ * copyFromPrevious גם ספי היחס, התעריפים, התקרות, הכללים והמדרגות של התקופה
+ * האחרונה שלפניה, נכתבים יחד או לא נכתבים בכלל. מספר הימים נגזר במסד מהלוח.
+ * הפונקציה רושמת ביומן בעצמה.
  */
 export async function createPeriod(input: unknown): Promise<ActionResult> {
   await requireRole("owner");
   const parsed = createPeriodSchema.safeParse(input);
   if (!parsed.success) return fail(INVALID);
-  const month = `${parsed.data.month}-01`;
+  const args = openPeriodArgs(parsed.data.month, parsed.data.copyFromPrevious);
   const supabase = await createServerSupabase();
-  const app = supabase.schema("app");
 
-  const existing = await app.from("payroll_periods").select("id").eq("month", month).maybeSingle();
-  if (existing.data) return fail(`כבר קיימת תקופה ל${monthLabel(month)}.`);
+  const { error } = await supabase.schema("app").rpc("open_payroll_period", args);
+  if (error) return fail(explainOpenError(error, monthLabel(args.p_month)));
 
-  let previous: PeriodRow | null = null;
-  if (parsed.data.copyFromPrevious) {
-    const prev = await app
-      .from("payroll_periods")
-      .select("id, month, days_in_month, days_elapsed, data_from, data_to, ratio_yellow, ratio_red, status, closed_at, notes")
-      .lt("month", month)
-      .order("month", { ascending: false })
-      .limit(1)
-      .maybeSingle<PeriodRow>();
-    if (prev.error) return fail(WRITE_FAILED);
-    previous = prev.data ?? null;
-    if (!previous) return fail("אין תקופה קודמת להעתיק ממנה. פתחו תקופה ריקה והגדירו כללים.");
-  }
-
-  const fields = newPeriodFields(
-    month,
-    previous ? { ratioYellow: toNumber(previous.ratio_yellow), ratioRed: toNumber(previous.ratio_red) } : null,
-  );
-  const created = await app.from("payroll_periods").insert(fields).select("id").single<{ id: number }>();
-  if (created.error || !created.data) return fail(WRITE_FAILED);
-  const periodId = created.data.id;
-
-  let copiedRules = 0;
-  if (previous) {
-    const undo = async () => {
-      await app.from("payroll_periods").delete().eq("id", periodId);
-      return fail("העתקת הכללים מהתקופה הקודמת נכשלה, והתקופה החדשה לא נפתחה. נסו שוב.");
-    };
-    const [rates, rules] = await Promise.all([
-      app.from("payroll_period_rates").select("period_id, pay_scope, hourly_rate, base_amount, cap_amount").eq("period_id", previous.id),
-      app
-        .from("bonus_rules")
-        .select("id, period_id, pay_scope, store_id, category_key, min_profit_pct, sort_order, bonus_rule_tiers(threshold, payout)")
-        .eq("period_id", previous.id),
-    ]);
-    if (rates.error || rules.error) return undo();
-
-    const rateRows = (rates.data ?? []) as PeriodRateRow[];
-    if (rateRows.length > 0) {
-      const { error } = await app.from("payroll_period_rates").insert(
-        rateRows.map((r) => ({
-          period_id: periodId,
-          pay_scope: r.pay_scope,
-          hourly_rate: r.hourly_rate,
-          base_amount: r.base_amount,
-          cap_amount: r.cap_amount,
-        })),
-      );
-      if (error) return undo();
-    }
-
-    for (const rule of (rules.data ?? []) as BonusRuleRow[]) {
-      const inserted = await app
-        .from("bonus_rules")
-        .insert({
-          period_id: periodId,
-          pay_scope: rule.pay_scope,
-          store_id: rule.store_id,
-          category_key: rule.category_key,
-          min_profit_pct: rule.min_profit_pct,
-          sort_order: rule.sort_order,
-        })
-        .select("id")
-        .single<{ id: number }>();
-      if (inserted.error || !inserted.data) return undo();
-      const tiers = rule.bonus_rule_tiers ?? [];
-      if (tiers.length > 0) {
-        const { error } = await app
-          .from("bonus_rule_tiers")
-          .insert(tiers.map((t) => ({ rule_id: inserted.data.id, threshold: t.threshold, payout: t.payout })));
-        if (error) return undo();
-      }
-      copiedRules += 1;
-    }
-  }
-
-  await writeAudit(supabase, {
-    action: "payroll_period.create",
-    entity: "app.payroll_periods",
-    entityId: String(periodId),
-    summary: previous
-      ? `נפתחה תקופת שכר ל${monthLabel(month)}, עם העתקה מ${monthLabel(previous.month)}`
-      : `נפתחה תקופת שכר ריקה ל${monthLabel(month)}`,
-    meta: { copied_rules: copiedRules, days_in_month: fields.days_in_month },
-  });
   refresh();
   return { ok: true };
 }
@@ -239,18 +156,19 @@ export async function setDataDate(input: unknown): Promise<ActionResult> {
 }
 
 /**
- * סוגר תקופה: מחשב פעם אחרונה, שומר את התוצאה של כל עובד כשורה קפואה, ומסמן
- * את התקופה כסגורה. מאותו רגע המסכים קוראים את השורות השמורות ולא מחשבים.
- * לא נסגרת תקופה שיש בה עובד שלא חושב.
- * לא בטרנזקציה: התוצאות נכתבות לפני שינוי הסטטוס. אם שינוי הסטטוס נכשל, התקופה
- * נשארת פתוחה והניסיון הבא כותב גרסה חדשה; המסכים קוראים תמיד את הגרסה האחרונה.
+ * סוגר תקופה: מחשב פעם אחרונה, ושולח את התוצאה של כל עובד ל-app.close_payroll_period,
+ * שכותבת את השורות הקפואות ומסמנת את התקופה כסגורה יחד. אם שורה אחת נדחית, שום
+ * שורה לא נשמרת והתקופה נשארת פעילה. מאותו רגע המסכים קוראים את השורות השמורות
+ * ולא מחשבים. לא נסגרת תקופה שיש בה עובד שלא חושב.
+ * התוצאות הן אותן שורות שמסך השכר והקובץ לרואה החשבון מציגים (getPayrollScreen).
+ * הבדיקות כאן (פעילה, עד סוף החודש) נותנות הודעה ברורה לפני החישוב; המסד בודק
+ * אותן שוב תחת נעילה. הפונקציה רושמת ביומן בעצמה.
  */
 export async function closePeriod(input: unknown): Promise<ActionResult> {
   await requireRole("owner");
   const parsed = z.object({ periodId: id }).safeParse(input);
   if (!parsed.success) return fail(INVALID);
   const supabase = await createServerSupabase();
-  const app = supabase.schema("app");
 
   const period = await readPeriod(supabase, parsed.data.periodId);
   if (!period) return fail("התקופה לא נמצאה.");
@@ -260,45 +178,20 @@ export async function closePeriod(input: unknown): Promise<ActionResult> {
   }
 
   const screen = await getPayrollScreen(period.id);
+  // התקופה שחושבה חייבת להיות זו שנבדקה: אם היא נסגרה בינתיים, המסך כבר מחזיר שורות קפואות.
+  if (screen.period?.id !== period.id || screen.period.status !== "active") {
+    return fail("מצב התקופה השתנה בזמן הסגירה. רעננו את המסך ובדקו אם היא כבר נסגרה.");
+  }
   if (screen.problem === "no_rules") return fail("לתקופה אין כללי בונוס, ולכן אין מה לסגור.");
   if (screen.rows.length === 0) return fail("אין עובדים בתקופה.");
-  const failed = screen.rows.filter((row) => !row.outcome.ok);
-  if (failed.length > 0) {
-    return fail(`אי אפשר לסגור: ${failed.length} עובדים לא חושבו. תקנו את מה שחסר להם וסגרו שוב.`);
+  const packed = closePeriodArgs(period.id, screen.rows);
+  if (!packed.ok) {
+    return fail(`אי אפשר לסגור: ${packed.failed} עובדים לא חושבו. תקנו את מה שחסר להם וסגרו שוב.`);
   }
 
-  const last = await app
-    .from("payroll_results")
-    .select("version")
-    .eq("period_id", period.id)
-    .order("version", { ascending: false })
-    .limit(1)
-    .maybeSingle<{ version: number }>();
-  if (last.error) return fail(WRITE_FAILED);
-  const version = (last.data?.version ?? 0) + 1;
+  const { error } = await supabase.schema("app").rpc("close_payroll_period", packed.args);
+  if (error) return fail(explainCloseError(error));
 
-  const rows = screen.rows.flatMap((row) =>
-    row.outcome.ok
-      ? [{ period_id: period.id, employee_id: row.employeeId, version, pay_scope: row.payScope, ...toResultColumns(row.outcome) }]
-      : [],
-  );
-  const written = await app.from("payroll_results").insert(rows);
-  if (written.error) return fail("שמירת התוצאות נכשלה, והתקופה נשארה פתוחה. נסו שוב.");
-
-  const closed = await app
-    .from("payroll_periods")
-    .update({ status: "closed", closed_at: new Date().toISOString() })
-    .eq("id", period.id)
-    .eq("status", "active");
-  if (closed.error) return fail("התוצאות נשמרו, אבל סימון התקופה כסגורה נכשל. נסו לסגור שוב.");
-
-  await writeAudit(supabase, {
-    action: "payroll_period.close",
-    entity: "app.payroll_periods",
-    entityId: String(period.id),
-    summary: `תקופת השכר ${monthLabel(period.month)} נסגרה והתוצאות הוקפאו`,
-    meta: { employees: rows.length, version },
-  });
   refresh();
   return { ok: true };
 }
@@ -356,9 +249,12 @@ const ruleSchema = z.object({
 });
 
 /**
- * שומר כלל בונוס אחד (תקופה, סוג שכר, סניף, קטגוריה) עם המדרגות שלו.
- * לא בטרנזקציה: המדרגות החדשות נכתבות לפני שהישנות נמחקות, כך שכישלון באמצע
- * משאיר כלל עם מדרגות (ישנות וחדשות יחד) ולא כלל ריק שמשלם אפס.
+ * שומר כלל בונוס אחד (תקופה, סוג שכר, סניף, קטגוריה) עם המדרגות שלו, בקריאה אחת
+ * ל-app.save_bonus_rule: הכלל נוצר או מתעדכן ורשימת המדרגות מוחלפת כולה, יחד.
+ * אין רגע שבו הכלל נשאר בלי מדרגות או עם ערבוב של ישנות וחדשות.
+ * מה שנשאר בקוד: מנהל חייב סניף, והמדרגות נבדקות מול אופן התשלום של הקטגוריה
+ * (כולל תקרת 50% בקטגוריית אחוז), כי המסד אינו בודק את התקרה הזאת.
+ * תקופה סגורה נדחית במסד (P0001). הפונקציה רושמת ביומן בעצמה.
  */
 export async function saveRule(input: unknown): Promise<ActionResult> {
   await requireRole("owner");
@@ -369,58 +265,32 @@ export async function saveRule(input: unknown): Promise<ActionResult> {
 
   const supabase = await createServerSupabase();
   const app = supabase.schema("app");
-  const period = await openPeriod(supabase, data.periodId);
-  if (isResult(period)) return period;
 
   const category = await app
     .from("bonus_categories")
-    .select("key, payout, label")
+    .select("key, payout")
     .eq("key", data.categoryKey)
     .eq("pay_scope", data.payScope)
-    .maybeSingle<{ key: string; payout: "fixed" | "percent"; label: string }>();
+    .maybeSingle<{ key: string; payout: PayoutKind }>();
+  if (category.error) return fail(WRITE_FAILED);
   if (!category.data) return fail("הקטגוריה לא קיימת לסוג השכר הזה.");
 
   const checked = checkTiers(data.tiers, category.data.payout);
   if (!checked.ok) return fail(checked.message);
 
-  const rule = await app
-    .from("bonus_rules")
-    .upsert(
-      {
-        period_id: period.id,
-        pay_scope: data.payScope,
-        store_id: data.storeId,
-        category_key: data.categoryKey,
-        min_profit_pct: data.minProfitPct,
-      },
-      { onConflict: "period_id,pay_scope,store_id,category_key" },
-    )
-    .select("id")
-    .single<{ id: number }>();
-  if (rule.error || !rule.data) return fail(WRITE_FAILED);
-  const ruleId = rule.data.id;
+  const { error } = await app.rpc(
+    "save_bonus_rule",
+    saveRuleArgs({
+      periodId: data.periodId,
+      payScope: data.payScope,
+      storeId: data.storeId,
+      categoryKey: data.categoryKey,
+      minProfitPct: data.minProfitPct,
+      tiers: checked.tiers,
+    }),
+  );
+  if (error) return fail(explainRuleError(error));
 
-  const upserted = await app
-    .from("bonus_rule_tiers")
-    .upsert(
-      checked.tiers.map((t) => ({ rule_id: ruleId, threshold: t.threshold, payout: t.payout })),
-      { onConflict: "rule_id,threshold" },
-    );
-  if (upserted.error) return fail(WRITE_FAILED);
-  const removed = await app
-    .from("bonus_rule_tiers")
-    .delete()
-    .eq("rule_id", ruleId)
-    .not("threshold", "in", `(${checked.tiers.map((t) => t.threshold).join(",")})`);
-  if (removed.error) return fail("המדרגות החדשות נשמרו, אבל מחיקת הישנות נכשלה. פתחו את הכלל ושמרו שוב.");
-
-  await writeAudit(supabase, {
-    action: "bonus_rule.save",
-    entity: "app.bonus_rules",
-    entityId: String(ruleId),
-    summary: `עודכן כלל הבונוס "${category.data.label}" ל${data.payScope === "manager" ? "מנהלים" : "סוכנים"} ב${monthLabel(period.month)}`,
-    meta: { store_id: data.storeId, tiers: checked.tiers.length },
-  });
   refresh();
   return { ok: true };
 }
@@ -450,6 +320,128 @@ export async function deleteRule(input: unknown): Promise<ActionResult> {
     entity: "app.bonus_rules",
     entityId: String(rule.data.id),
     summary: `נמחק כלל בונוס (${rule.data.category_key}) מ${monthLabel(period.month)}`,
+  });
+  refresh();
+  return { ok: true };
+}
+
+// ───────────────────────── קטגוריות בונוס ─────────────────────────
+
+type CategoryKeyRow = { key: string; label: string; payout: PayoutKind; sort_order: number };
+
+const categoryLabel = z.string().max(120);
+const payoutKind = z.enum(["fixed", "percent"]);
+const metricKey = z.string().regex(/^[a-z][a-z0-9_]*$/);
+
+const addCategorySchema = z.object({ payScope: scope, label: categoryLabel, metricKey, payout: payoutKind });
+
+/**
+ * מוסיף קטגוריית בונוס: שם, המדד שמזין אותה, ואופן התשלום. בלי קטגוריות אי אפשר
+ * להגדיר כללים. המפתח נגזר מהמדד ואינו מוקלד (domain/categories.ts).
+ * כתיבה לטבלה אחת; RLS מרשה לבעלים בלבד (bonus_categories_owner). לטבלה אין
+ * טריגר יומן, ולכן הרישום ביומן נעשה כאן.
+ */
+export async function addCategory(input: unknown): Promise<ActionResult> {
+  await requireRole("owner");
+  const parsed = addCategorySchema.safeParse(input);
+  if (!parsed.success) return fail(INVALID);
+  const data = parsed.data;
+  const supabase = await createServerSupabase();
+  const app = supabase.schema("app");
+
+  const [metric, existing] = await Promise.all([
+    app.from("payroll_metric_defs").select("key, applies_to").eq("key", data.metricKey).maybeSingle<{ key: string; applies_to: MetricAppliesTo }>(),
+    app.from("bonus_categories").select("key, label, payout, sort_order").eq("pay_scope", data.payScope).returns<CategoryKeyRow[]>(),
+  ]);
+  if (metric.error || existing.error) return fail(WRITE_FAILED);
+  if (!metric.data) return fail("המדד שנבחר לא קיים. רעננו את המסך ובחרו שוב.");
+  if (!metricFitsScope(metric.data.applies_to, data.payScope)) {
+    return fail(
+      data.payScope === "manager"
+        ? "המדד הזה נמדד לעובד ולא לסניף, ובונוס של מנהל מחושב ממדדי הסניף. בחרו מדד אחר."
+        : "המדד הזה נמדד לסניף ולא לעובד, ובונוס של סוכן מחושב מהמדדים שלו. בחרו מדד אחר.",
+    );
+  }
+  const others = existing.data ?? [];
+  const label = checkCategoryLabel(data.label, others.map((c) => c.label));
+  if (!label.ok) return fail(label.message);
+  const key = nextCategoryKey(data.metricKey, others.map((c) => c.key));
+
+  const { error } = await app.from("bonus_categories").insert({
+    key,
+    pay_scope: data.payScope,
+    label: label.label,
+    metric_key: data.metricKey,
+    payout: data.payout,
+    sort_order: nextSortOrder(others.map((c) => c.sort_order)),
+  });
+  if (error) {
+    return fail(error.code === "23505" ? "קטגוריה כזאת נוספה בדיוק עכשיו. רעננו את המסך ובדקו." : WRITE_FAILED);
+  }
+
+  await writeAudit(supabase, {
+    action: "bonus_category.create",
+    entity: "app.bonus_categories",
+    entityId: `${key}:${data.payScope}`,
+    summary: `נוספה קטגוריית בונוס "${label.label}" ל${data.payScope === "manager" ? "מנהלים" : "סוכנים"}`,
+    meta: { metric: data.metricKey, payout: data.payout },
+  });
+  refresh();
+  return { ok: true };
+}
+
+const updateCategorySchema = z.object({ key: metricKey, payScope: scope, label: categoryLabel, payout: payoutKind });
+
+/**
+ * משנה שם ואופן תשלום של קטגוריה קיימת. המדד וסוג השכר לא משתנים (הם הזהות שלה).
+ * אופן התשלום ננעל ברגע שיש לקטגוריה כללים, בכל תקופה: המדרגות השמורות היו
+ * מקבלות משמעות אחרת (domain/categories.ts, checkPayoutChange).
+ */
+export async function updateCategory(input: unknown): Promise<ActionResult> {
+  await requireRole("owner");
+  const parsed = updateCategorySchema.safeParse(input);
+  if (!parsed.success) return fail(INVALID);
+  const data = parsed.data;
+  const supabase = await createServerSupabase();
+  const app = supabase.schema("app");
+
+  const [existing, rules] = await Promise.all([
+    app.from("bonus_categories").select("key, label, payout, sort_order").eq("pay_scope", data.payScope).returns<CategoryKeyRow[]>(),
+    app
+      .from("bonus_rules")
+      .select("id", { count: "exact", head: true })
+      .eq("category_key", data.key)
+      .eq("pay_scope", data.payScope),
+  ]);
+  if (existing.error || rules.error || rules.count === null) return fail(WRITE_FAILED);
+  const current = (existing.data ?? []).find((c) => c.key === data.key);
+  if (!current) return fail("הקטגוריה לא נמצאה. רעננו את המסך.");
+
+  const label = checkCategoryLabel(
+    data.label,
+    (existing.data ?? []).filter((c) => c.key !== data.key).map((c) => c.label),
+  );
+  if (!label.ok) return fail(label.message);
+  const change = checkPayoutChange(current.payout, data.payout, rules.count);
+  if (!change.ok) return fail(change.message);
+  if (label.label === current.label && data.payout === current.payout) return { ok: true };
+
+  const updated = await app
+    .from("bonus_categories")
+    .update({ label: label.label, payout: data.payout })
+    .eq("key", data.key)
+    .eq("pay_scope", data.payScope)
+    .select("key")
+    .returns<Array<{ key: string }>>();
+  if (updated.error) return fail(WRITE_FAILED);
+  if ((updated.data ?? []).length === 0) return fail("הקטגוריה לא עודכנה. רעננו את המסך ונסו שוב.");
+
+  await writeAudit(supabase, {
+    action: "bonus_category.update",
+    entity: "app.bonus_categories",
+    entityId: `${data.key}:${data.payScope}`,
+    summary: `עודכנה קטגוריית הבונוס "${label.label}" (${data.payScope === "manager" ? "מנהלים" : "סוכנים"})`,
+    meta: { payout: data.payout, payout_changed: data.payout !== current.payout, renamed: label.label !== current.label },
   });
   refresh();
   return { ok: true };

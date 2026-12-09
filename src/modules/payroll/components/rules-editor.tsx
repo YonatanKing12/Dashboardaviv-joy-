@@ -209,7 +209,9 @@ export function RulesEditor({
         </div>
       )}
       {!locked && scopedCategories.length === 0 ? (
-        <p className="text-sm text-warning">לא הוגדרו קטגוריות בונוס ל{payScope === "manager" ? "מנהלים" : "סוכנים"} במערכת, ולכן אי אפשר להוסיף כללים.</p>
+        <p className="text-sm text-ink-muted">
+          כדי להוסיף כלל ל{payScope === "manager" ? "מנהלים" : "סוכנים"} צריך קודם קטגוריה. מוסיפים אותה במקטע &quot;קטגוריות בונוס&quot; שבמסך הזה.
+        </p>
       ) : null}
 
       <Dialog

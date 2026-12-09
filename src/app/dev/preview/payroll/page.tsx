@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import type { Role } from "@/lib/auth/roles";
 import { cx } from "@/lib/cx";
-import { Page, Section } from "@/ui";
+import { Page } from "@/ui";
 import { DailyTargets } from "@/modules/payroll/components/daily-targets";
 import { ManagerView } from "@/modules/payroll/components/manager-view";
 import { MetricsUpload } from "@/modules/payroll/components/metrics-upload";
@@ -11,7 +11,7 @@ import { PeriodLine } from "@/modules/payroll/components/owner-screen";
 import { PayrollNav, type PayrollNavItem } from "@/modules/payroll/components/payroll-nav";
 import { ActivatePeriodButton, NewPeriodForm, PeriodPicker } from "@/modules/payroll/components/period-controls";
 import { PortalView } from "@/modules/payroll/components/portal-view";
-import { RatesForm, RulesEditor } from "@/modules/payroll/components/rules-editor";
+import { RulesSections } from "@/modules/payroll/components/rules-sections";
 import {
   closedScreen,
   FIXTURE_PERIOD,
@@ -23,6 +23,7 @@ import {
   portalNewEmployeeScreen,
   portalScreen,
   rulesScreen,
+  rulesScreenNoCategories,
   targetsScreen,
   UPLOAD_SAMPLE,
   uploadScreen,
@@ -45,6 +46,7 @@ const VIEWS: Array<{ id: string; label: string; role: Role }> = [
   { id: "closed", label: "בעלים: תקופה סגורה", role: "owner" },
   { id: "norules", label: "בעלים: בלי כללים", role: "owner" },
   { id: "rules", label: "בעלים: כללים", role: "owner" },
+  { id: "rules-empty", label: "בעלים: בלי קטגוריות", role: "owner" },
   { id: "targets", label: "בעלים: יעדים", role: "owner" },
   { id: "upload", label: "בעלים: העלאה", role: "owner" },
   { id: "manager", label: "מנהל: הסניף", role: "manager" },
@@ -109,14 +111,15 @@ function body(view: string): ReactNode {
               <PeriodPicker periods={rulesScreen.periods} currentId={FIXTURE_PERIOD.id} basePath={BASE} />
             </div>
           </div>
-          <Section title="סוכנים">
-            <RatesForm periodId={FIXTURE_PERIOD.id} payScope="agent" rates={rulesScreen.rates.agent} locked={false} />
-            <RulesEditor periodId={FIXTURE_PERIOD.id} payScope="agent" rules={rulesScreen.rules} categories={rulesScreen.categories} stores={rulesScreen.stores} locked={false} />
-          </Section>
-          <Section title="מנהלים">
-            <RatesForm periodId={FIXTURE_PERIOD.id} payScope="manager" rates={rulesScreen.rates.manager} locked={false} />
-            <RulesEditor periodId={FIXTURE_PERIOD.id} payScope="manager" rules={rulesScreen.rules} categories={rulesScreen.categories} stores={rulesScreen.stores} locked={false} />
-          </Section>
+          <RulesSections screen={rulesScreen} periodId={FIXTURE_PERIOD.id} locked={false} />
+        </>
+      );
+    case "rules-empty":
+      return (
+        <>
+          <PayrollNav items={OWNER_NAV} current={`${BASE}?view=rules`} />
+          <PeriodLine period={FIXTURE_PERIOD} />
+          <RulesSections screen={rulesScreenNoCategories} periodId={FIXTURE_PERIOD.id} locked={false} />
         </>
       );
     case "draft":

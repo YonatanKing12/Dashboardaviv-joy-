@@ -9,7 +9,12 @@
  * 4. IMEI: 15 ספרות וספרת ביקורת (domain/imei.ts). הישן קיבל 14 או 15 בלי בדיקה.
  * 5. תאריך: ברירת המחדל היום (שעון ישראל). לא תאריך עתידי.
  *    בחירה שלנו, לא מהישן: סוכן יכול לרשום עד 7 ימים אחורה. מעבר לזה, מנהל.
- * 6. הסוכן והסניף אינם חלק מהקלט: הם נקבעים בשרת לפי המשתמש המחובר.
+ * 6. הסוכן והסניף אינם חלק מהקלט של סוכן: הם נקבעים בשרת לפי המשתמש המחובר.
+ * 7. מנהל ובעלים רושמים מכירה בשביל עובד (מכירה ישנה, או סוכן שלא רשם), בלי מגבלת שבעת
+ *    הימים: מנהל רק לעובד פעיל של הסניף שלו ורק על הסניף שלו; בעלים לכל עובד פעיל ובכל
+ *    סניף מכירה. כך גם מדיניות המסד (0017: cellcom_sales_manager_insert, cellcom_sales_owner).
+ *    התאריך המוקדם ביותר שהמסד מקבל הוא MIN_SALE_DATE.
+ *    [בחירה שלנו, לאישור: רק עובד פעיל. עובד שעזב לא מופיע בבורר.]
  */
 import { checkImei } from "./imei";
 import { OTHER_MODEL } from "./model";
@@ -36,6 +41,8 @@ export const OTHER_MODEL_VALUE = "__other__";
 
 /** כמה ימים אחורה סוכן רשאי לרשום מכירה. */
 export const AGENT_MAX_DAYS_BACK = 7;
+/** התאריך המוקדם ביותר למכירה (אילוץ במסד: sale_date >= 2020-01-01). */
+export const MIN_SALE_DATE = "2020-01-01";
 /** תקרת שפיות לסכום מכירה אחת, כדי לתפוס ספרה מיותרת. */
 export const MAX_SALE_AMOUNT = 100_000;
 
@@ -50,7 +57,8 @@ export type SaleInput = {
   saleDate: string;
 };
 
-export type SaleField = "model" | "otherText" | "amount" | "imei" | "paymentType" | "saleDate";
+/** שדות הטופס. employee ו-store קיימים רק ברישום בידי מנהל או בעלים. */
+export type SaleField = "model" | "otherText" | "amount" | "imei" | "paymentType" | "saleDate" | "employee" | "store";
 
 export type ValidSale = {
   model_key: string | null;
@@ -70,7 +78,8 @@ export type SaleContext = {
   today: string;
   /** הדגמים הפעילים: מפתח לתווית. */
   models: ReadonlyMap<string, string>;
-  maxDaysBack?: number;
+  /** כמה ימים אחורה מותר. בלי ערך: המגבלה של סוכן. null: בלי מגבלה (מנהל ובעלים). */
+  maxDaysBack?: number | null;
 };
 
 /** היום לפי שעון ישראל, YYYY-MM-DD. מכירה ב-00:30 שייכת ליום החדש גם כשהשרת ב-UTC. */
@@ -137,10 +146,11 @@ export function validateSale(input: SaleInput, context: SaleContext): SaleValida
   const imei = checkImei(input.imei);
   if (!imei.ok) errors.imei = imei.message;
 
-  const maxDaysBack = context.maxDaysBack ?? AGENT_MAX_DAYS_BACK;
+  const maxDaysBack = context.maxDaysBack === undefined ? AGENT_MAX_DAYS_BACK : context.maxDaysBack;
   if (!isIsoDate(input.saleDate)) errors.saleDate = "התאריך לא תקין";
   else if (input.saleDate > context.today) errors.saleDate = "אי אפשר לרשום מכירה בתאריך עתידי";
-  else if (input.saleDate < addDays(context.today, -maxDaysBack)) {
+  else if (input.saleDate < MIN_SALE_DATE) errors.saleDate = "אי אפשר לרשום מכירה מלפני 2020";
+  else if (maxDaysBack !== null && input.saleDate < addDays(context.today, -maxDaysBack)) {
     errors.saleDate = `אפשר לרשום מכירה עד ${maxDaysBack} ימים אחורה. למכירה ישנה יותר פונים למנהל`;
   }
 
@@ -158,6 +168,44 @@ export function validateSale(input: SaleInput, context: SaleContext): SaleValida
       sale_date: input.saleDate,
     },
   };
+}
+
+// ───────────────────────── רישום בשביל עובד (מנהל, בעלים) ─────────────────────────
+
+export type SaleOwnerInput = {
+  role: "owner" | "manager";
+  /** הסניף של המשתמש המחובר (למנהל). */
+  userStoreId: number | null;
+  /** העובד שנבחר, כפי שנקרא מהמסד; null כשלא נמצא. */
+  employee: { id: number; storeId: number | null; isActive: boolean } | null;
+  /** הסניף שנבחר בטופס. נלקח בחשבון רק אצל בעלים. */
+  storeId: number | null;
+  /** הסניפים שאפשר לרשום עליהם מכירה (נקודות מכירה פעילות). */
+  branchIds: ReadonlySet<number>;
+};
+
+export type SaleOwnerCheck =
+  | { ok: true; employeeId: number; storeId: number }
+  | { ok: false; errors: Partial<Record<"employee" | "store", string>> };
+
+/**
+ * על שם מי ובאיזה סניף נרשמת מכירה שמנהל או בעלים מקליד (כלל 7).
+ * מנהל: הסניף הוא תמיד שלו, גם אם הטופס שלח סניף אחר, והעובד חייב להיות מהסניף שלו.
+ */
+export function checkSaleOwner(input: SaleOwnerInput): SaleOwnerCheck {
+  const { employee } = input;
+  if (!employee) return { ok: false, errors: { employee: "צריך לבחור על שם מי המכירה" } };
+  if (!employee.isActive) return { ok: false, errors: { employee: "העובד הזה כבר לא פעיל. צריך לבחור עובד אחר" } };
+
+  if (input.role === "manager") {
+    if (input.userStoreId === null) return { ok: false, errors: { store: "המשתמש שלך לא משויך לסניף, ולכן אי אפשר לרשום מכירה" } };
+    if (employee.storeId !== input.userStoreId) return { ok: false, errors: { employee: "אפשר לרשום מכירה רק לעובד של הסניף שלך" } };
+    return { ok: true, employeeId: employee.id, storeId: input.userStoreId };
+  }
+
+  if (input.storeId === null) return { ok: false, errors: { store: "צריך לבחור באיזה סניף נמכר" } };
+  if (!input.branchIds.has(input.storeId)) return { ok: false, errors: { store: "הסניף הזה לא ברשימת הסניפים. צריך לבחור שוב" } };
+  return { ok: true, employeeId: employee.id, storeId: input.storeId };
 }
 
 /** סיבת ביטול: חובה, קצרה. */

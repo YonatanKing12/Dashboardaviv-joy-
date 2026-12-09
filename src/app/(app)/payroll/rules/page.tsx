@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
 import { requireRole } from "@/lib/auth";
-import { EmptyState, Page, Section } from "@/ui";
+import { EmptyState, Page } from "@/ui";
 import { PayrollIcon } from "@/ui/icons";
 import { PeriodLine } from "@/modules/payroll/components/owner-screen";
 import { OWNER_NAV, PayrollNav } from "@/modules/payroll/components/payroll-nav";
 import { ActivatePeriodButton, NewPeriodForm, PeriodPicker } from "@/modules/payroll/components/period-controls";
-import { RatesForm, RulesEditor } from "@/modules/payroll/components/rules-editor";
+import { RulesSections } from "@/modules/payroll/components/rules-sections";
 import { nextMonth } from "@/modules/payroll/domain/rules";
 import { getRulesScreen } from "@/modules/payroll/queries";
 
@@ -49,15 +49,7 @@ export default async function RulesPage({ searchParams }: { searchParams: Promis
         </div>
       </div>
 
-      <Section title="סוכנים">
-        <RatesForm key={`agent-${period.id}`} periodId={period.id} payScope="agent" rates={screen.rates.agent} locked={locked} />
-        <RulesEditor periodId={period.id} payScope="agent" rules={screen.rules} categories={screen.categories} stores={screen.stores} locked={locked} />
-      </Section>
-
-      <Section title="מנהלים">
-        <RatesForm key={`manager-${period.id}`} periodId={period.id} payScope="manager" rates={screen.rates.manager} locked={locked} />
-        <RulesEditor periodId={period.id} payScope="manager" rules={screen.rules} categories={screen.categories} stores={screen.stores} locked={locked} />
-      </Section>
+      <RulesSections screen={screen} periodId={period.id} locked={locked} />
     </Page>
   );
 }

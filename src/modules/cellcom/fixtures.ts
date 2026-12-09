@@ -3,7 +3,7 @@
  * מספרי IMEI, סכומים ותעריף העמלה. שום ערך כאן אינו נתון אמיתי של העסק.
  * כולל את המקרים הקשים: שם ארוך, מכירה מבוטלת, מכירה בלי IMEI, דגם "אחר", יתרה שלילית.
  */
-import { summarizeSales, type CommissionRate, type DailySales } from "./domain/commission";
+import { rateForDate, summarizeMonthly, type CommissionRate, type MonthlyAgentSales } from "./domain/commission";
 import { keyForText } from "./domain/model";
 import { summarizeOwed } from "./domain/owed";
 import { summarizeStock, type StockLine } from "./domain/stock";
@@ -100,13 +100,42 @@ export const fixtureSales: CellcomSaleRow[] = [
   sale(101, 1, "18:10", 12, 1, 10, 3500, "359876543210982", "transfer"),
 ];
 
-export const fixtureDaily: DailySales[] = fixtureSales
-  .filter((s) => s.status === "active")
-  .map((s) => ({ sale_date: s.sale_date, store_id: s.store_id, employee_id: s.employee_id, units: 1, amount: s.amount }));
+/**
+ * השורות כפי שהיו חוזרות מ-app.cellcom_monthly_by_agent: שורה לסניף ולסוכן, עם העמלה
+ * שהמסד מחשב. כאן, לתצוגה המקדימה בלבד, העמלה מוצמדת לפי אותו כלל (התעריף האחרון שהתחיל
+ * עד יום המכירה). `rates` ריק = לא הוגדר תעריף; null = הקורא אינו בעלים.
+ */
+function fixtureMonthlyRows(rates: CommissionRate[] | null, storeId: number | null): MonthlyAgentSales[] {
+  const rows = new Map<string, MonthlyAgentSales & { days: Set<string> }>();
+  for (const s of fixtureSales) {
+    if (s.status !== "active" || (storeId !== null && s.store_id !== storeId)) continue;
+    const key = `${s.store_id}:${s.employee_id}`;
+    const row = rows.get(key) ?? {
+      store_id: s.store_id,
+      employee_id: s.employee_id,
+      units: 0,
+      amount: 0,
+      commission: null,
+      units_without_rate: rates === null ? null : 0,
+      sale_days: [],
+      days: new Set<string>(),
+    };
+    row.units += 1;
+    row.amount += s.amount;
+    row.days.add(s.sale_date);
+    if (rates !== null) {
+      const rate = rateForDate(rates, s.sale_date);
+      if (rate === null) row.units_without_rate = (row.units_without_rate ?? 0) + 1;
+      else row.commission = (row.commission ?? 0) + rate;
+    }
+    rows.set(key, row);
+  }
+  return [...rows.values()].map(({ days, ...row }) => ({ ...row, sale_days: [...days].sort() }));
+}
 
 export function fixtureSummary(options: { rates: CommissionRate[] | null; storeId?: number | null; empty?: boolean }) {
-  const rows = options.empty ? [] : fixtureDaily.filter((r) => options.storeId == null || r.store_id === options.storeId);
-  return summarizeSales(rows, options.rates);
+  const rows = options.empty ? [] : fixtureMonthlyRows(options.rates, options.storeId ?? null);
+  return summarizeMonthly(rows, options.rates === null ? "hidden" : options.rates.length === 0 ? "no_rates" : "rates");
 }
 
 export const fixtureMySales: CellcomSaleRow[] = fixtureSales.filter((s) => s.employee_id === 11 && s.sale_date === FIXTURE_TODAY);

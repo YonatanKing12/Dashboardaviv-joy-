@@ -72,6 +72,7 @@ export default async function CellcomPage({ searchParams }: { searchParams: Prom
         loadError={overview.loadError || sales.loadError}
         filterAction="/cellcom"
         ratesHref="/cellcom/settings"
+        newSaleHref="/cellcom/new"
         hrefForPage={hrefForPage}
       />
     </Page>

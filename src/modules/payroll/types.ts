@@ -173,7 +173,19 @@ export type RuleView = {
   tiers: Array<{ threshold: number; payout: number }>;
 };
 
-export type CategoryView = { key: string; payScope: PayScope; label: string; unit: MetricUnit; payout: PayoutKind };
+export type CategoryView = {
+  key: string;
+  payScope: PayScope;
+  label: string;
+  /** המדד שמזין את הקטגוריה, והשם שלו ממרשם המדדים. */
+  metricKey: string;
+  metricLabel: string;
+  unit: MetricUnit;
+  payout: PayoutKind;
+};
+
+/** מדד שאפשר לבנות עליו קטגוריה, מתוך app.payroll_metric_defs. */
+export type MetricOption = { key: string; label: string; unit: MetricUnit; appliesTo: "employee" | "store" | "both" };
 
 export type RatesView = Record<PayScope, { hourlyRate: number | null; baseAmount: number | null; capAmount: number | null } | null>;
 
@@ -219,6 +231,8 @@ export type RulesScreen = {
   rates: RatesView;
   rules: RuleView[];
   categories: CategoryView[];
+  /** מרשם המדדים, לבחירת המדד של קטגוריה חדשה. */
+  metrics: MetricOption[];
   stores: StoreView[];
 };
 

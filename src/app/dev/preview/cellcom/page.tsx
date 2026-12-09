@@ -49,6 +49,7 @@ export default async function CellcomPreviewPage({
     { label: "מנהל סניף", href: `${BASE}?view=sales&role=manager`, active: !isOwner && state === "full" },
     { label: "ריק", href: `${BASE}?view=${view}&role=${role}&state=empty`, active: state === "empty" },
     { label: "בלי תעריף עמלה", href: `${BASE}?view=${view}&state=norate`, active: state === "norate" },
+    { label: "מכירה בשביל עובד", href: `${BASE}/new?role=${role}`, active: false },
     { label: "הטופס של הסוכן", href: `${BASE}/portal`, active: false },
   ];
 
@@ -85,6 +86,7 @@ export default async function CellcomPreviewPage({
             filterAction={BASE}
             filterHidden={{ view: "sales", role, ...(state !== "full" ? { state } : {}) }}
             ratesHref={href("settings")}
+            newSaleHref={`${BASE}/new?role=${role}`}
             hrefForPage={(page) => href("sales", { page: String(page) })}
           />
         ) : null}
@@ -96,7 +98,6 @@ export default async function CellcomPreviewPage({
             modelLabels={fixtureStock.modelLabels}
             branches={fixtureBranches}
             isOwner={isOwner}
-            salesTruncated={false}
             loadError={false}
           />
         ) : null}

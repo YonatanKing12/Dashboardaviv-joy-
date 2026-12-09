@@ -10,7 +10,7 @@ import { toResultColumns, fromFrozen } from "./domain/frozen";
 import type { MetricDef } from "./domain/metrics-upload";
 import { computePayroll, summarize, type Adjustment, type BonusRule, type PayScope, type PeriodTerms, type ScopeRates } from "./domain/payroll";
 import type { ManagerScreen, PayrollScreen, RulesScreen, TargetsScreen, UploadScreen } from "./types";
-import type { AdjustmentView, CategoryView, DailyTargetView, PayrollRow, PeriodView, RuleView, StoreView } from "./types";
+import type { AdjustmentView, CategoryView, DailyTargetView, MetricOption, PayrollRow, PeriodView, RuleView, StoreView } from "./types";
 
 export const FIXTURE_PERIOD: PeriodView = {
   id: 12,
@@ -39,14 +39,31 @@ export const FIXTURE_STORES: StoreView[] = [
   { id: 3, name: "סניף ג", code: "30" },
 ];
 
+export const FIXTURE_METRICS: MetricOption[] = [
+  { key: "mazor", label: "מחזור", unit: "nis", appliesTo: "both" },
+  { key: "mazor_brzl", label: "מחזור מכשירים", unit: "nis", appliesTo: "store" },
+  { key: "aviz", label: "אביזרים", unit: "nis", appliesTo: "both" },
+  { key: "a99", label: "אחריות 99", unit: "units", appliesTo: "employee" },
+  { key: "achrayut", label: "אחריות", unit: "units", appliesTo: "both" },
+  { key: "mgn_msck", label: "מגני מסך", unit: "units", appliesTo: "both" },
+  { key: "ozen_bait", label: "אוזניות הבית", unit: "units", appliesTo: "both" },
+];
+
+const category = (key: string, payScope: PayScope, payout: CategoryView["payout"], label?: string): CategoryView => {
+  const metric = FIXTURE_METRICS.find((m) => m.key === key);
+  return { key, payScope, label: label ?? metric?.label ?? key, metricKey: key, metricLabel: metric?.label ?? key, unit: metric?.unit ?? "nis", payout };
+};
+
 export const FIXTURE_CATEGORIES: CategoryView[] = [
-  { key: "mazor", payScope: "agent", label: "מחזור", unit: "nis", payout: "fixed" },
-  { key: "aviz", payScope: "agent", label: "אביזרים", unit: "nis", payout: "percent" },
-  { key: "mgn_msck", payScope: "agent", label: "מגני מסך", unit: "units", payout: "fixed" },
-  { key: "achrayut", payScope: "agent", label: "אחריות", unit: "units", payout: "fixed" },
-  { key: "mazor_brzl", payScope: "manager", label: "מחזור מכשירים", unit: "nis", payout: "fixed" },
-  { key: "aviz", payScope: "manager", label: "אביזרים", unit: "nis", payout: "fixed" },
-  { key: "mgn_msck", payScope: "manager", label: "מגני מסך", unit: "units", payout: "fixed" },
+  category("mazor", "agent", "fixed"),
+  category("aviz", "agent", "percent"),
+  category("mgn_msck", "agent", "fixed"),
+  category("achrayut", "agent", "fixed"),
+  // עוד לא הוגדר לה כלל, ושם ארוך.
+  category("ozen_bait", "agent", "fixed", "אוזניות הבית, כולל מבצעי סוף שנה"),
+  category("mazor_brzl", "manager", "fixed"),
+  category("aviz", "manager", "fixed"),
+  category("mgn_msck", "manager", "fixed"),
 ];
 
 type RuleSeed = Omit<RuleView, "id" | "label" | "unit" | "payout">;
@@ -196,8 +213,12 @@ export const rulesScreen: RulesScreen = {
   rates: FIXTURE_RATES,
   rules: FIXTURE_RULES,
   categories: FIXTURE_CATEGORIES,
+  metrics: FIXTURE_METRICS,
   stores: FIXTURE_STORES,
 };
+
+/** תקופה ראשונה, לפני שהוגדרה קטגוריה אחת: אי אפשר עדיין להוסיף כללים. */
+export const rulesScreenNoCategories: RulesScreen = { ...rulesScreen, rules: [], categories: [] };
 
 const TODAY = "2026-12-13";
 const DAILY: DailyTargetView[] = [
