@@ -20,6 +20,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createLegacyReader } from "./legacy-sql.mjs";
 import { runMigration } from "./migrate.mjs";
+import { LEGACY_SCHEMA, TARGET_SEED } from "./pg-fixture.mjs";
 import { renderReport } from "./report.mjs";
 
 const PORT = process.env.LEGACY_MIGRATION_TEST_PGPORT;
@@ -38,59 +39,6 @@ const connect = async (database) => {
 };
 const one = async (client, sql, params) => (await client.query(sql, params)).rows[0];
 const all = async (client, sql, params) => (await client.query(sql, params)).rows;
-
-const LEGACY_SCHEMA = `
-  create table public.warehouses_config (id integer primary key, name text not null, type text not null default 'physical',
-    status text not null default 'active', inventory_type text not null default 'main');
-  create table public.agents (id serial primary key, comax_id text not null, full_name text not null, branch_id integer,
-    is_active boolean, hire_date date, role text not null default 'agent', hourly_rate numeric, payroll_base numeric);
-  create table public.products (id serial primary key, comax_id text not null, name text not null, current_cost numeric);
-  create table public.item_daily_sales (id bigserial primary key, product_comax_id text not null, product_name text,
-    warehouse_id integer, warehouse_name text, sale_date date not null, qty numeric not null, avg_price numeric,
-    total_amount numeric not null, source text, unique (product_comax_id, warehouse_id, sale_date));
-  create table public.daily_sales (sale_date date primary key, total_revenue numeric not null, total_profit numeric not null,
-    qty numeric, source text);
-
-  insert into public.warehouses_config (id, name) values (1, 'שם ישן א'), (3, 'שם ישן ב'), (9, 'אונליין ישן');
-  insert into public.agents (comax_id, full_name, is_active, hire_date, role, hourly_rate) values
-    ('11', 'עובד בדיקה קיים', true, null, 'agent', 40),
-    ('12', 'עובד בדיקה חדש', false, '2025-03-01', 'manager', 45),
-    ('12', 'עובד בדיקה כפול', true, null, 'agent', null);
-  insert into public.products (comax_id, name, current_cost) values
-    ('A100', 'פריט א', 10), ('1002', 'פריט ב', 20), ('ZZZ9', 'פריט היסטורי', 5), ('NOSALE', 'פריט בלי מכירות', 1);
-  insert into public.item_daily_sales (product_comax_id, product_name, warehouse_id, sale_date, qty, total_amount, source) values
-    ('A100', 'פריט א',          1,         '2026-06-10', 2,  200.00, 'komax-29sep2026'),
-    ('ZZZ9', 'פריט היסטורי',    3,         '2026-06-11', 1,   50.50, 'komax-29sep2026'),
-    ('X1',   'זבל',             347540008, '2026-06-12', 4,  999.00, 'komax-10627-2026-09-17'),
-    ('1001', 'פריט א',          3,         '2026-09-20', 1,  100.00, null),
-    ('A100', 'פריט א',          1,         '2026-09-20', 1,  100.00, 'komax-29sep2026'),
-    ('5555', 'פריט לא ב-Prt',   7,         '2026-09-21', -1, -30.00, null),
-    ('1002', 'פריט ב',          12,        '2026-09-22', 1,   20.00, null),
-    ('DUP',  'קוד כפול',        1,         '2026-06-13', 1,   10.00, 'komax-29sep2026'),
-    ('A100', 'פריט א',          1,         '1899-12-30', 1,    5.00, 'komax-29sep2026'),
-    ('A100', 'פריט א',          1,         '2026-10-05', 3,  300.00, 'komax-29sep2026'),
-    ('A100', 'פריט א',          9,         '2026-07-01', 1,  110.00, 'komax-29sep2026'),
-    ('B200', 'פריט ב',          null,      '2026-07-02', 1,   25.00, 'komax-29sep2026');
-  insert into public.daily_sales (sale_date, total_revenue, total_profit, qty, source) values
-    ('2026-06-10', 1000.00, 300.00, 5, 'excel-upload'),
-    ('2026-09-20',  500.00,   0.00, 2, 'sftp:comax-dailysales'),
-    ('1899-12-30',    9.00,   1.00, 1, 'excel-upload'),
-    ('2026-10-05',  700.00,  70.00, 3, 'excel-upload');
-`;
-
-// המצב של המסד החדש אחרי שהצינור של קומקס כבר רץ ובעל המערכת כבר סיווג.
-const TARGET_SEED = `
-  insert into core.stores (id, comax_code, comax_store_id, name, kind, counts_in_inventory)
-    values (901, 1, 3, 'סניף א', 'branch', true), (902, 3, 7, 'סניף ב', 'unclassified', false);
-  insert into core.products (id, comax_item_id, item_code, name) values
-    (9001, 1001, 'A100', 'פריט א מקומקס'), (9002, 1002, 'B200', 'פריט ב מקומקס'),
-    (9003, 1003, 'DUP', 'כפול 1'), (9004, 1004, 'DUP', 'כפול 2');
-  insert into core.employees (id, comax_agent_id, comax_agent_code, full_name, job_role, store_id)
-    values (801, 77, '11', 'שם שבעל המערכת קבע', 'manager', 901);
-  insert into core.sales_daily (sale_date, store_id, product_id, qty, revenue, cost, cost_kind, origin)
-    values ('2026-10-05', 901, 9001, 3, 310.00, 150.00, 'moving_avg', 'sftp');
-  insert into core.sales_day_reported (sale_date, revenue, profit, qty, origin) values ('2026-10-05', 705.00, 71.00, 3, 'comax_report');
-`;
 
 const snapshot = (client) =>
   all(

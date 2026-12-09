@@ -115,6 +115,35 @@ node scripts/migrate-legacy/run.mjs --apply --stage sales
 - שורות שה-`origin` שלהן אינו `legacy` לא משתנות. בשלבים `sales` ו-`reported` הכלי בודק את זה לפני סגירת הטרנזקציה, ומבטל את השלב אם משהו זז.
 - `stores`, `employees` ו-`products` רק מוסיפים מה שחסר.
 
+## הדרך השנייה: SQL בלבד, כשהטבלאות הישנות כבר בתוך המסד החדש
+
+אם טבלאות המסד הישן הועתקו כמו שהן (אותם שמות טבלאות, עמודות וטיפוסים) לסכמה `legacy_archive` בתוך המסד החדש, לא צריך את הכלי ב-Node ולא מחרוזות חיבור. מריצים ארבעה קבצים ממסוף ה-SQL, כבעל המסד (`postgres`), לפי הסדר. כל קובץ בקריאה אחת, כולו:
+
+| קובץ | מה הוא עושה | מה חוזר |
+|---|---|---|
+| `scripts/migrate-legacy/sql/01_dry_run.sql` | מחשב מה היה נכתב. רץ בטרנזקציה `READ ONLY` ומשתמש רק בטבלאות זמניות, כך שגם באג לא יכול לכתוב | שורה אחת, עמודה `report` (JSON) |
+| `scripts/migrate-legacy/sql/02_apply.sql` | כותב את חמשת השלבים בטרנזקציה אחת (עם `set local statement_timeout = '15min'`) | אותו `report`, מחושב ממה שנכתב |
+| `scripts/migrate-legacy/sql/03_refresh_mart.sql` | מריץ `mart.refresh_all` מהתאריך המוקדם ביותר של שורת `legacy` | `result`: התאריך ופירוט השלבים |
+| `scripts/migrate-legacy/sql/04_verify.sql` | קורא בלבד: ספירות לפי `origin`, סכום חודשי ישן מול חדש, ו-`app.assert_locked_down()` | `report` (JSON) |
+
+הכללים זהים לכלי ב-Node, כלל מול כלל: אותם שלבים, אותן סיבות דילוג, אותו עיגול (כמו ב-JavaScript, לא `round` של `numeric`), אותה התנהגות בריצה חוזרת. הקבצים קוראים רק מ-`legacy_archive.warehouses_config`, `agents`, `products`, `item_daily_sales` ו-`daily_sales`, ולא יוצרים שום אובייקט קבוע (רק טבלאות ופונקציות ב-`pg_temp`, שנעלמות עם החיבור). התנאי המוקדם זהה: הצינור של קומקס כבר רץ פעם אחת (יש מוצרים מ-`Prt.txt`).
+
+איך קוראים את ה-`report` של 01 ושל 02:
+
+- `stages.<שלב>`: `legacy_rows` (שורות בישן), `to_write` (כמה ייכתבו; ב-02: כמה נכתבו בריצה הזו, ובשלבים `sales` ו-`reported` כמה שורות `legacy` יש עכשיו), `skipped_by_reason`.
+- `stages.sales.monthly`: לכל חודש הישן מול החדש, ההפרש, כמה ממנו דולג, ו-`unexplained_revenue`. **`months_unexplained` צריך להיות 0**; אחרת לא ממשיכים ל-02 לפני בירור (כמו "⚠ לא מוסבר" בדוח של הכלי).
+- `stages.sales.by_source`, `by_store_last_12_months`, `overlap_days`, ו-`stages.reported.with_profit` / `without_profit`: כמו הטבלאות המקבילות בדוח של הכלי.
+- בדוח יש ספירות, סכומים, שמות מחסנים ותגי `source` בלבד.
+
+מה כדאי לדעת:
+
+- **כל קובץ רץ כקריאה אחת.** הדוח עובר מהטרנזקציה לשורה האחרונה דרך הגדרה של החיבור (`legacy_migration.report`); אם המסוף מפצל את הקובץ לכמה חיבורים, השורה האחרונה תיכשל (הנתונים עצמם כבר נכתבו כרגיל).
+- **אם 02 נכשל, שום דבר לא נכתב** (טרנזקציה אחת). ריצה שנייה של 02 לא משנה דבר; אחרי שהצינור טוען עוד נתונים היא מביאה את שורות ה-`legacy` למצב הנכון, כמו ריצה חוזרת של הכלי.
+- **03 אחרי ריצה חוזרת:** אם ריצה חוזרת של 02 מחקה את שורות ה-`legacy` המוקדמות ביותר, `report.refresh_since` של 02 מוקדם מה-`since` ש-03 מחזיר. במקרה הזה מריצים ביד `select mart.refresh_all('<refresh_since>')`. בריצה ראשונה זה לא קורה.
+- **סדר השורות.** בשני מקומות הכלי ב-Node תלוי בסדר שבו המסד מחזיר שורות, וה-SQL קובע במקומו את הסדר הפיזי של הטבלה ב-`legacy_archive`: השם של מוצר חדש כשלאותו קוד יש שני שמות שונים באותו יום אחרון, והשם של מוצר שהמזהה הפנימי שלו מופיע פעם עם אפס מוביל ופעם בלי.
+
+השקילות נבדקת ב-`scripts/migrate-legacy/sql/sql-port.pg.test.mjs`: הכלי ב-Node רץ מול מסד אחד, קובצי ה-SQL מול מסד שני עם אותם נתונים מומצאים, והטבלאות וה-mart חייבים לצאת זהים.
+
 ## בדיקות
 
 ```bash
@@ -128,3 +157,5 @@ LEGACY_MIGRATION_TEST_PGPORT=<port> npx vitest run scripts/migrate-legacy/migrat
 ```
 
 היא יוצרת שני מסדים זמניים עם נתונים מומצאים, מריצה dry-run ו-apply, ובודקת את השורות, את ה-`origin`, שריצה שנייה לא משנה דבר, ששורות של הצינור לא נגעו בהן, ושניסיון כתיבה למסד "הישן" נחסם.
+
+באותו תנאי רצה גם בדיקת השקילות של קובצי ה-SQL (`sql/sql-port.pg.test.mjs`); כדי להריץ את שתיהן: `LEGACY_MIGRATION_TEST_PGPORT=<port> npx vitest run scripts/migrate-legacy`.
