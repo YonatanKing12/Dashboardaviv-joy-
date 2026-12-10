@@ -13,6 +13,7 @@ import "server-only";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireModule } from "@/lib/auth";
+import { readAll, readAllByIds } from "@/lib/supabase/read-all";
 import { createServerSupabase } from "@/lib/supabase/server";
 import { resolveSettings, SETTING_DEFS, type ResolvedSettings } from "./domain/settings";
 import {
@@ -48,6 +49,10 @@ const PRODUCT_COLUMNS =
 const FETCH_PAGE = 1000;
 /** תקרת בטיחות לשליפה אחת. בקטלוג יש כ-9,700 פריטים; מעבר לזה משהו לא תקין והמסך מודיע. */
 const MAX_ROWS = 30_000;
+/** הזמנות במצב "נשלחה" שעוד לא התקבלו. מעבר לזה כנראה לא מסמנים הזמנות שהתקבלו, והמסך מודיע. */
+const MAX_OPEN_ORDERS = 5_000;
+/** שורות הזמנה בקריאה אחת (הזמנות שבדרך, או עמוד של הזמנות). */
+const MAX_ORDER_LINES = 100_000;
 
 export const SUPPLIERS_PAGE_SIZE = 30;
 export const ORDERS_PAGE_SIZE = 20;
@@ -123,33 +128,50 @@ async function fetchSettings(supabase: SupabaseClient): Promise<{ resolved: Reso
 /** יחידות בדרך לכל פריט: שורות בהזמנות שלנו שסומנו "נשלחה" ועוד לא התקבלו. */
 async function fetchOnOrder(supabase: SupabaseClient): Promise<Map<number, number>> {
   const onOrder = new Map<number, number>();
-  const { data: orders, error } = await supabase.schema("app").from("purchase_orders").select("id").eq("status", "sent").limit(500);
-  if (error) throw new Error(`טעינת ההזמנות שבדרך נכשלה: ${error.message}`);
-  const ids = (orders ?? []).map((order) => (order as { id: number }).id);
+  // שתי הקריאות עד הסוף: שורה שנחתכת כאן היא פריט שכבר הוזמן ויוצע להזמין אותו שוב.
+  const orders = await readAll<{ id: number }>(
+    "ההזמנות שבדרך",
+    (from, to) => supabase.schema("app").from("purchase_orders").select("id", { count: "exact" }).eq("status", "sent").order("id").range(from, to),
+    { maxRows: MAX_OPEN_ORDERS },
+  );
+  const ids = orders.map((order) => order.id);
   if (ids.length === 0) return onOrder;
 
-  const { data: lines, error: linesError } = await supabase
-    .schema("app")
-    .from("purchase_order_lines")
-    .select("product_id, qty")
-    .in("order_id", ids)
-    .limit(10_000);
-  if (linesError) throw new Error(`טעינת ההזמנות שבדרך נכשלה: ${linesError.message}`);
-  for (const line of (lines ?? []) as Array<Pick<PurchaseOrderLineRow, "product_id" | "qty">>) {
+  const lines = await readAllByIds<Pick<PurchaseOrderLineRow, "product_id" | "qty">, number>(
+    "שורות ההזמנות שבדרך",
+    ids,
+    (part, from, to) =>
+      supabase
+        .schema("app")
+        .from("purchase_order_lines")
+        .select("order_id, product_id, qty", { count: "exact" })
+        .in("order_id", part)
+        .order("order_id")
+        .order("product_id")
+        .range(from, to),
+    { maxRows: MAX_ORDER_LINES },
+  );
+  for (const line of lines) {
     onOrder.set(line.product_id, (onOrder.get(line.product_id) ?? 0) + (num(line.qty) ?? 0));
   }
   return onOrder;
 }
 
 async function fetchExcluded(supabase: SupabaseClient): Promise<Set<number>> {
-  const { data, error } = await supabase
-    .schema("app")
-    .from("product_settings")
-    .select("product_id")
-    .eq("exclude_from_procurement", true)
-    .limit(10_000);
-  if (error) throw new Error(`טעינת הפריטים שסומנו "לא להזמין" נכשלה: ${error.message}`);
-  return new Set((data ?? []).map((row) => (row as { product_id: number }).product_id));
+  // עד הסוף: פריט מסומן שנחתך כאן היה חוזר להצעות ההזמנה.
+  const rows = await readAll<{ product_id: number }>(
+    'הפריטים שסומנו "לא להזמין"',
+    (from, to) =>
+      supabase
+        .schema("app")
+        .from("product_settings")
+        .select("product_id", { count: "exact" })
+        .eq("exclude_from_procurement", true)
+        .order("product_id")
+        .range(from, to),
+    { maxRows: MAX_ROWS },
+  );
+  return new Set(rows.map((row) => row.product_id));
 }
 
 async function loadSuggestionLines(supabase: SupabaseClient, supplierId?: number | null) {
@@ -202,15 +224,24 @@ export async function getSupplierSuggestion(supplierId: number | null): Promise<
   const productIds = loaded.lines.map((line) => line.productId);
   let offers: OfferView[] = [];
   if (productIds.length > 0) {
-    const { data, error } = await supabase
-      .schema("app")
-      .from("supplier_offers")
-      .select("id, product_id, supplier_id, supplier_name, unit_cost, offered_on, notes")
-      .in("product_id", productIds)
-      .order("offered_on", { ascending: false })
-      .limit(500);
-    if (error) throw new Error(`טעינת הצעות המחיר נכשלה: ${error.message}`);
-    offers = ((data ?? []) as SupplierOfferRow[]).map((row) => ({
+    // רשימת הפריטים יכולה להיות אלפים (בעיקר ב"בלי ספק ידוע"), ולכן בקבוצות ועד הסוף.
+    const rows = await readAllByIds<SupplierOfferRow, number>(
+      "הצעות המחיר",
+      productIds,
+      (part, from, to) =>
+        supabase
+          .schema("app")
+          .from("supplier_offers")
+          .select("id, product_id, supplier_id, supplier_name, unit_cost, offered_on, notes", { count: "exact" })
+          .in("product_id", part)
+          .order("offered_on", { ascending: false })
+          .order("id")
+          .range(from, to),
+      { maxRows: MAX_ROWS },
+    );
+    // כל קבוצה חוזרת ממוינת; אחרי האיחוד ממיינים שוב, החדשות קודם.
+    rows.sort((a, b) => (a.offered_on === b.offered_on ? a.id - b.id : a.offered_on < b.offered_on ? 1 : -1));
+    offers = rows.map((row) => ({
       id: row.id,
       productId: row.product_id,
       supplierName: row.supplier_name?.trim() || "ספק קיים",
@@ -254,15 +285,27 @@ export async function getOrders(page = 1): Promise<OrdersData> {
   const orders = (data ?? []) as PurchaseOrderRow[];
   const ids = orders.map((order) => order.id);
 
-  const linesQuery =
-    ids.length === 0
-      ? Promise.resolve({ data: [], error: null })
-      : supabase.schema("app").from("purchase_order_lines").select("order_id, qty, unit_cost").in("order_id", ids).limit(10_000);
-  const [names, lines] = await Promise.all([supplierNames(supabase, [...new Set(orders.map((order) => order.supplier_id))]), linesQuery]);
-  if (lines.error) throw new Error(`טעינת שורות ההזמנות נכשלה: ${lines.error.message}`);
+  // הסכום של כל הזמנה מחושב מהשורות שלה, ולכן הן נקראות עד הסוף.
+  const [names, lines] = await Promise.all([
+    supplierNames(supabase, [...new Set(orders.map((order) => order.supplier_id))]),
+    readAllByIds<Pick<PurchaseOrderLineRow, "order_id" | "qty" | "unit_cost">, number>(
+      "שורות ההזמנות",
+      ids,
+      (part, from, to) =>
+        supabase
+          .schema("app")
+          .from("purchase_order_lines")
+          .select("order_id, product_id, qty, unit_cost", { count: "exact" })
+          .in("order_id", part)
+          .order("order_id")
+          .order("product_id")
+          .range(from, to),
+      { maxRows: MAX_ORDER_LINES },
+    ),
+  ]);
 
   const byOrder = new Map<number, Array<{ qty: number; unitCost: number | null }>>();
-  for (const line of (lines.data ?? []) as Array<Pick<PurchaseOrderLineRow, "order_id" | "qty" | "unit_cost">>) {
+  for (const line of lines) {
     const list = byOrder.get(line.order_id) ?? [];
     list.push({ qty: num(line.qty) ?? 0, unitCost: num(line.unit_cost) });
     byOrder.set(line.order_id, list);
@@ -295,24 +338,37 @@ export async function getOrder(orderId: number): Promise<OrderDetail | null> {
       .select("id, supplier_id, status, horizon_days, notes, sent_at, created_at")
       .eq("id", orderId)
       .maybeSingle(),
-    supabase.schema("app").from("purchase_order_lines").select("order_id, product_id, suggested_qty, qty, unit_cost").eq("order_id", orderId).limit(2000),
+    // עד הסוף: מהשורות האלה נבנים גם הסכום וגם הקובץ שנשלח לספק.
+    readAll<PurchaseOrderLineRow>(
+      "שורות ההזמנה",
+      (from, to) =>
+        supabase
+          .schema("app")
+          .from("purchase_order_lines")
+          .select("order_id, product_id, suggested_qty, qty, unit_cost", { count: "exact" })
+          .eq("order_id", orderId)
+          .order("product_id")
+          .range(from, to),
+      { maxRows: MAX_ROWS },
+    ),
   ]);
   if (order.error) throw new Error(`טעינת ההזמנה נכשלה: ${order.error.message}`);
-  if (lines.error) throw new Error(`טעינת שורות ההזמנה נכשלה: ${lines.error.message}`);
   if (!order.data) return null;
   const row = order.data as PurchaseOrderRow;
-  const lineRows = (lines.data ?? []) as PurchaseOrderLineRow[];
+  const lineRows = lines;
   const productIds = lineRows.map((line) => line.product_id);
 
-  const productsQuery =
-    productIds.length === 0
-      ? Promise.resolve({ data: [], error: null })
-      : supabase.schema("mart").from("products").select("id, name, item_code").in("id", productIds);
-  const [names, products] = await Promise.all([supplierNames(supabase, [row.supplier_id]), productsQuery]);
-  if (products.error) throw new Error(`טעינת שמות הפריטים נכשלה: ${products.error.message}`);
-  const productById = new Map(
-    ((products.data ?? []) as Array<{ id: number; name: string; item_code: string | null }>).map((product) => [product.id, product]),
-  );
+  const [names, products] = await Promise.all([
+    supplierNames(supabase, [row.supplier_id]),
+    readAllByIds<{ id: number; name: string; item_code: string | null }, number>(
+      "שמות הפריטים",
+      productIds,
+      (part, from, to) =>
+        supabase.schema("mart").from("products").select("id, name, item_code", { count: "exact" }).in("id", part).order("id").range(from, to),
+      { maxRows: MAX_ROWS },
+    ),
+  ]);
+  const productById = new Map(products.map((product) => [product.id, product]));
 
   const view = lineRows
     .map((line) => ({
