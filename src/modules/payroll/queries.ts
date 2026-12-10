@@ -25,6 +25,7 @@ import "server-only";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireModule, requireRole, type CurrentUser } from "@/lib/auth";
+import { readAll } from "@/lib/supabase/read-all";
 import { createServerSupabase } from "@/lib/supabase/server";
 import { addCellcomToTurnover, cellcomAmountFor, cellcomTotals, type CellcomMonthlyRow, type CellcomTotals } from "./domain/cellcom-turnover";
 import { fromFrozen } from "./domain/frozen";
@@ -75,6 +76,11 @@ const PERIOD_COLUMNS =
 
 /** תקרת שורות לקריאה אחת. מעליה התוצאה נחשבת חלקית והקריאה נכשלת, כדי שלא יחושב שכר על נתונים חתוכים. */
 const ROW_LIMIT = 1000;
+/**
+ * מדדי התקופה ותוצאות שמורות הם שורה לכל עובד ומדד (או עובד וגרסה): 18 מדדים × 56 עובדים
+ * כבר עוברים 1,000 שורות. הם נקראים בדפים עד הסוף (readAll), ומעל התקרה הזו הקריאה נכשלת.
+ */
+const PERIOD_ROWS_MAX = 20_000;
 
 type Read<T> = { data: T[] | null; error: { message: string } | null };
 
@@ -166,8 +172,30 @@ async function readPeriodData(supabase: SupabaseClient, period: Pick<PeriodRow, 
       app.from("payroll_metric_defs").select("key, label, unit, applies_to, sort_order").order("sort_order"),
       mart.from("employees").select("id, full_name, job_role, store_id, is_active, comax_agent_code").order("full_name"),
       mart.from("stores").select("id, comax_code, name, short_name, is_sales_point, is_active").order("display_order"),
-      app.from("employee_period_metrics").select("employee_id, metric_key, value").eq("period_id", periodId).limit(ROW_LIMIT),
-      app.from("store_period_metrics").select("store_id, metric_key, value").eq("period_id", periodId).limit(ROW_LIMIT),
+      readAll<EmployeeMetricRow>(
+        "מדדי העובדים",
+        (from, to) =>
+          app
+            .from("employee_period_metrics")
+            .select("employee_id, metric_key, value", { count: "exact" })
+            .eq("period_id", periodId)
+            .order("employee_id")
+            .order("metric_key")
+            .range(from, to),
+        { maxRows: PERIOD_ROWS_MAX },
+      ),
+      readAll<StoreMetricRow>(
+        "מדדי הסניפים",
+        (from, to) =>
+          app
+            .from("store_period_metrics")
+            .select("store_id, metric_key, value", { count: "exact" })
+            .eq("period_id", periodId)
+            .order("store_id")
+            .order("metric_key")
+            .range(from, to),
+        { maxRows: PERIOD_ROWS_MAX },
+      ),
       app.from("employee_pay").select("employee_id, hourly_rate, fixed_base"),
       app
         .from("payroll_adjustments")
@@ -224,7 +252,7 @@ async function readPeriodData(supabase: SupabaseClient, period: Pick<PeriodRow, 
   }
 
   const employeeMetrics = new Map<number, Record<string, number>>();
-  for (const row of rowsOf(empMetrics as Read<EmployeeMetricRow>, "מדדי העובדים")) {
+  for (const row of empMetrics) {
     const value = toNumber(row.value);
     if (value === null) continue;
     const bucket = employeeMetrics.get(row.employee_id) ?? {};
@@ -232,7 +260,7 @@ async function readPeriodData(supabase: SupabaseClient, period: Pick<PeriodRow, 
     employeeMetrics.set(row.employee_id, bucket);
   }
   const storeMetricMap = new Map<number, Record<string, number>>();
-  for (const row of rowsOf(storeMetrics as Read<StoreMetricRow>, "מדדי הסניפים")) {
+  for (const row of storeMetrics) {
     const value = toNumber(row.value);
     if (value === null) continue;
     const bucket = storeMetricMap.get(row.store_id) ?? {};
@@ -327,17 +355,25 @@ function computeRow(employee: EmployeeRow, period: PeriodRow, data: PeriodData):
 
 /** תקופה שנסגרה: הגרסה האחרונה של כל עובד, כמו שנשמרה. בלי חישוב. */
 async function readFrozenRows(supabase: SupabaseClient, period: PeriodRow, data: PeriodData): Promise<PayrollRow[]> {
-  const result = await supabase
-    .schema("app")
-    .from("payroll_results")
-    .select(
-      "period_id, employee_id, version, pay_scope, base_amount, bonus_amount, direct_bonus, additions_amount, fines_amount, gross_amount, was_capped, breakdown, computed_at",
-    )
-    .eq("period_id", period.id)
-    .order("version", { ascending: false })
-    .limit(ROW_LIMIT);
+  // כל פתיחה מחדש מוסיפה גרסה לכל עובד. הגרסה האחרונה קודם, ועד הסוף.
+  const results = await readAll<ResultRow>(
+    "התוצאות השמורות",
+    (from, to) =>
+      supabase
+        .schema("app")
+        .from("payroll_results")
+        .select(
+          "period_id, employee_id, version, pay_scope, base_amount, bonus_amount, direct_bonus, additions_amount, fines_amount, gross_amount, was_capped, breakdown, computed_at",
+          { count: "exact" },
+        )
+        .eq("period_id", period.id)
+        .order("version", { ascending: false })
+        .order("employee_id")
+        .range(from, to),
+    { maxRows: PERIOD_ROWS_MAX },
+  );
   const latest = new Map<number, ResultRow>();
-  for (const row of rowsOf(result as Read<ResultRow>, "התוצאות השמורות")) {
+  for (const row of results) {
     if (!latest.has(row.employee_id)) latest.set(row.employee_id, row);
   }
   const employeeOf = new Map(data.employees.map((e) => [e.id, e]));
