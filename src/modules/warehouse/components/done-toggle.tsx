@@ -56,7 +56,7 @@ export function DoneToggle({
         aria-hidden="true"
         className={cx(
           "grid size-7 place-items-center rounded-sm border-2 transition-colors duration-(--duration-fast)",
-          checked ? "border-accent bg-accent text-on-accent" : "border-line-strong bg-surface text-transparent",
+          checked ? "border-accent bg-accent text-on-accent" : "border-field-line bg-surface text-transparent",
         )}
       >
         <CheckIcon className="size-5" />

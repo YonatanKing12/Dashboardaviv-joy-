@@ -53,7 +53,7 @@ function Choice<T extends string>({
           <label
             key={option.value}
             className={cx(
-              "flex min-h-touch cursor-pointer flex-col justify-center rounded-md border border-line-strong bg-surface px-3 py-2 text-ink",
+              "flex min-h-touch cursor-pointer flex-col justify-center rounded-md border border-field-line bg-surface px-3 py-2 text-ink",
               "transition-colors duration-(--duration-fast)",
               "has-[:checked]:border-accent has-[:checked]:bg-accent-soft has-[:checked]:text-accent-ink",
               "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent/40",

@@ -50,7 +50,7 @@ function Mark({ selected }: { selected: boolean }) {
       aria-hidden="true"
       className={cx(
         "grid size-6 shrink-0 place-items-center rounded-full border transition-colors duration-(--duration-fast)",
-        selected ? "border-accent bg-accent text-on-accent" : "border-line-strong text-transparent",
+        selected ? "border-accent bg-accent text-on-accent" : "border-field-line text-transparent",
       )}
     >
       <CheckIcon className="size-4" />

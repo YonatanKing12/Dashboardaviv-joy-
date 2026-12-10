@@ -9,9 +9,9 @@ import {
 import { cx } from "@/lib/cx";
 
 const CONTROL =
-  "block w-full min-h-touch rounded-md border border-line-strong bg-surface px-3.5 text-ink " +
+  "block w-full min-h-touch rounded-md border border-field-line bg-surface px-3.5 text-ink " +
   "placeholder:text-ink-faint transition-[border-color,box-shadow] duration-(--duration-fast) " +
-  "hover:border-ink-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25 " +
+  "hover:border-ink-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25 " +
   "disabled:cursor-not-allowed disabled:bg-sunken disabled:text-ink-faint " +
   "aria-invalid:border-danger aria-invalid:focus:ring-danger/25";
 

@@ -20,11 +20,13 @@
   --c-sunken: #ecefea;
   --c-line: #dfe4dd;
   --c-line-strong: #c3cbc3;
+  /* גבול של שדה, תיבת סימון ובחירה: הגבול הוא מה שמזהה אותם, ולכן 3:1 מול הרקע (WCAG 1.4.11) */
+  --c-field-line: #848f87;
 
-  /* טקסט */
+  /* טקסט. גם החלש ביותר עובר 4.5:1 על כל משטח, כולל sunken */
   --c-ink: #17211c;
   --c-ink-muted: #55625a;
-  --c-ink-faint: #69746c;
+  --c-ink-faint: #626d65;
 
   /* מבטא */
   --c-accent: #0b7a4d;
@@ -53,6 +55,7 @@
   --c-sunken: #1c2420;
   --c-line: #28312c;
   --c-line-strong: #3b4740;
+  --c-field-line: #65726a;
 
   --c-ink: #e9eeea;
   --c-ink-muted: #a4b0a8;
@@ -83,6 +86,7 @@
   --color-sunken: var(--c-sunken);
   --color-line: var(--c-line);
   --color-line-strong: var(--c-line-strong);
+  --color-field-line: var(--c-field-line);
   --color-ink: var(--c-ink);
   --color-ink-muted: var(--c-ink-muted);
   --color-ink-faint: var(--c-ink-faint);

@@ -350,7 +350,7 @@ export function SaleForm(props: Props) {
               <label
                 key={type}
                 className={cx(
-                  "flex min-h-14 cursor-pointer items-center justify-center rounded-md border border-line-strong bg-surface px-2 text-base font-medium text-ink",
+                  "flex min-h-14 cursor-pointer items-center justify-center rounded-md border border-field-line bg-surface px-2 text-base font-medium text-ink",
                   "transition-colors duration-(--duration-fast)",
                   "has-[:checked]:border-accent has-[:checked]:bg-accent-soft has-[:checked]:text-accent-ink",
                   "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent/40",
