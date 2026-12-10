@@ -120,7 +120,7 @@ export function OrderEditor({ supplierId, lines, offers, horizonDays, ordersPath
                       aria-label={`כמות להזמנה: ${line.name}`}
                       value={current.qty}
                       onChange={(event) => update(line.productId, { qty: event.target.value.replace(/[^\d.,]/g, "") })}
-                      className="w-20 text-center"
+                      className="max-w-20 text-center"
                     />
                     <StepButton label={`יותר מ-${line.name}`} onClick={() => step(line, 1)}>
                       +

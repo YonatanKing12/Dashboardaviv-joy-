@@ -4,7 +4,7 @@ import { Badge, ButtonLink, EmptyState, Pager } from "@/ui";
 import { CheckIcon, ChevronDownIcon } from "@/ui/icons";
 import type { SupplierSummary } from "../domain/suggestions";
 import type { SuppliersToOrderData } from "../types";
-import { DataNotesBlock } from "./data-notes";
+import { DataNotesBlock, type StoresGap } from "./data-notes";
 import { forItemsText, itemsText } from "./explain";
 
 type Props = {
@@ -12,26 +12,36 @@ type Props = {
   basePath?: string;
   /** לתצוגה המקדימה: כתובת אחרת לעמוד הספק. */
   supplierHref?: (supplier: SupplierSummary) => string;
+  /** מחסנים שעוד לא סווגו, כשידוע. מוצג כהערה מעל הרשימה. */
+  stores?: StoresGap;
 };
 
 /** המסך הראשי: ממי צריך להזמין עכשיו. */
-export function SuppliersView({ data, basePath = "/procurement", supplierHref }: Props) {
+export function SuppliersView({ data, basePath = "/procurement", supplierHref, stores }: Props) {
   const hrefOf = supplierHref ?? ((s: SupplierSummary) => `${basePath}/suppliers/${s.supplierId ?? "unknown"}`);
 
   if (data.totalItems === 0) {
+    // כשמחסנים עוד לא סווגו המלאי שלהם לא נספר, ולכן רשימה ריקה אינה אומרת שהכול במלאי.
+    const stockUnknown = (stores?.unclassified ?? 0) > 0;
     return (
       <>
-        <DataNotesBlock notes={data.notes} />
-        <EmptyState
-          icon={<CheckIcon />}
-          title="אין מה להזמין כרגע"
-          action={<ButtonLink href={`${basePath}/stuck`}>לרשימת העודפים</ButtonLink>}
-        >
-          <p>
-            לכל הפריטים שנמכרים יש מלאי ל-<span className="num">{formatNumber(data.settings.reorderDays)}</span> ימים לפחות.
-          </p>
-          <p>אם זה נראה לא נכון, ייתכן שנתוני המכירות והמלאי מקומקס עוד לא נטענו היום.</p>
-        </EmptyState>
+        <DataNotesBlock notes={data.notes} stores={stores} storesEffect="ולכן אי אפשר לדעת עדיין מה חסר." />
+        {stockUnknown ? (
+          <EmptyState title="עוד אין הצעות הזמנה">
+            <p>ההצעות נשענות על המלאי בכל המחסנים. אחרי שהמחסנים יסווגו, הרשימה תתמלא לפי המלאי האמיתי.</p>
+          </EmptyState>
+        ) : (
+          <EmptyState
+            icon={<CheckIcon />}
+            title="אין מה להזמין כרגע"
+            action={<ButtonLink href={`${basePath}/stuck`}>לרשימת העודפים</ButtonLink>}
+          >
+            <p>
+              לכל הפריטים שנמכרים יש מלאי ל-<span className="num">{formatNumber(data.settings.reorderDays)}</span> ימים לפחות.
+            </p>
+            <p>אם זה נראה לא נכון, ייתכן שנתוני המכירות והמלאי מקומקס עוד לא נטענו היום.</p>
+          </EmptyState>
+        )}
       </>
     );
   }
@@ -66,7 +76,7 @@ export function SuppliersView({ data, basePath = "/procurement", supplierHref }:
         ) : null}
       </header>
 
-      <DataNotesBlock notes={data.notes} />
+      <DataNotesBlock notes={data.notes} stores={stores} storesEffect="ולכן המלאי שבהצעות ההזמנה חלקי: פריט יכול להיראות חסר כשהוא נמצא במחסן שלא סווג." />
 
       <ul className="flex flex-col">
         {data.suppliers.map((supplier) => (

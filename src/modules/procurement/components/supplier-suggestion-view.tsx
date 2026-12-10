@@ -2,11 +2,20 @@ import { formatNumber } from "@/lib/format";
 import { BackLink, ButtonLink, EmptyState } from "@/ui";
 import { CheckIcon } from "@/ui/icons";
 import type { SupplierSuggestionData } from "../types";
-import { DataNotesBlock } from "./data-notes";
+import { DataNotesBlock, type StoresGap } from "./data-notes";
 import { OrderEditor } from "./order-editor";
 
 /** הצעת ההזמנה לספק אחד. */
-export function SupplierSuggestionView({ data, basePath = "/procurement" }: { data: SupplierSuggestionData; basePath?: string }) {
+export function SupplierSuggestionView({
+  data,
+  basePath = "/procurement",
+  stores,
+}: {
+  data: SupplierSuggestionData;
+  basePath?: string;
+  /** מחסנים שעוד לא סווגו, כשידוע. מוצג כהערה מעל הרשימה. */
+  stores?: StoresGap;
+}) {
   const urgent = data.lines.filter((line) => line.urgency === "urgent").length;
   return (
     <>
@@ -26,7 +35,7 @@ export function SupplierSuggestionView({ data, basePath = "/procurement" }: { da
         ) : null}
       </header>
 
-      <DataNotesBlock notes={data.notes} />
+      <DataNotesBlock notes={data.notes} stores={stores} storesEffect="ולכן המלאי שבהצעה חלקי: פריט יכול להיראות חסר כשהוא נמצא במחסן שלא סווג." />
 
       {data.lines.length === 0 ? (
         <EmptyState icon={<CheckIcon />} title="אין מה להזמין מהספק הזה כרגע" action={<ButtonLink href={basePath}>לכל הספקים</ButtonLink>}>

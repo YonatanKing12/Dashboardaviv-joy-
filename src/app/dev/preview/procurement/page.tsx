@@ -26,7 +26,7 @@ async function noop() {
 }
 
 const BASE = "/dev/preview/procurement";
-const VIEWS = ["suppliers", "suggestion", "orders", "order", "stuck", "settings", "missing", "empty"] as const;
+const VIEWS = ["suppliers", "suggestion", "orders", "order", "stuck", "settings", "missing", "empty", "unclassified", "unclassified-stuck"] as const;
 type View = (typeof VIEWS)[number];
 
 const VIEW_LABELS: Record<View, string> = {
@@ -38,12 +38,16 @@ const VIEW_LABELS: Record<View, string> = {
   settings: "הגדרות",
   missing: "הגדרה חסרה",
   empty: "ריק",
+  unclassified: "מחסנים לא מסווגים",
+  "unclassified-stuck": "עודפים, לא מסווגים",
 };
 
 const TAB_OF: Record<View, ProcurementTab> = {
   suppliers: "order",
   suggestion: "order",
   empty: "order",
+  unclassified: "order",
+  "unclassified-stuck": "stuck",
   orders: "orders",
   order: "orders",
   stuck: "stuck",
@@ -84,6 +88,15 @@ export default async function ProcurementPreview({ searchParams }: { searchParam
         <ProcurementNav active={TAB_OF[view]} hrefFor={(tab) => `${BASE}?view=${VIEW_OF_TAB[tab]}`} />
         {view === "suppliers" ? <SuppliersView data={fixtureSuppliers()} supplierHref={() => `${BASE}?view=suggestion`} /> : null}
         {view === "empty" ? <SuppliersView data={fixtureSuppliersEmpty()} /> : null}
+        {view === "unclassified" ? (
+          <SuppliersView data={fixtureSuppliersEmpty()} stores={{ unclassified: 30, canClassify: role === "owner" }} />
+        ) : null}
+        {view === "unclassified-stuck" ? (
+          <StuckView
+            data={{ ...fixtureStuck(), lines: [], totals: { ...fixtureStuck().totals, items: 0 } }}
+            stores={{ unclassified: 30, canClassify: role === "owner" }}
+          />
+        ) : null}
         {view === "suggestion" ? <SupplierSuggestionView data={fixtureSuggestion(1)} /> : null}
         {view === "orders" ? <OrdersView data={fixtureOrders()} /> : null}
         {view === "order" ? <OrderView order={fixtureOrder()} /> : null}

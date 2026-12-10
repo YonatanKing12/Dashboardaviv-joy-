@@ -2,24 +2,41 @@ import { formatNumber, formatShekel } from "@/lib/format";
 import { Badge, EmptyState, Pager } from "@/ui";
 import { CheckIcon } from "@/ui/icons";
 import type { StuckData } from "../types";
-import { DataNotesBlock } from "./data-notes";
+import { DataNotesBlock, type StoresGap } from "./data-notes";
 import { explainStuck, forItemsText, itemsText, STUCK_LABELS } from "./explain";
 
 /** עודפים ומלאי שלא זז: רשימה אחת, לפי הכסף שתקוע. */
-export function StuckView({ data, basePath = "/procurement" }: { data: StuckData; basePath?: string }) {
+export function StuckView({
+  data,
+  basePath = "/procurement",
+  stores,
+}: {
+  data: StuckData;
+  basePath?: string;
+  /** מחסנים שעוד לא סווגו, כשידוע. מוצג כהערה מעל הרשימה. */
+  stores?: StoresGap;
+}) {
   const { totals, settings } = data;
 
   if (totals.items === 0) {
+    // כשמחסנים עוד לא סווגו המלאי שלהם לא נספר, ולכן רשימה ריקה אינה אומרת שאין עודפים.
+    const stockUnknown = (stores?.unclassified ?? 0) > 0;
     return (
       <>
-        <DataNotesBlock notes={data.notes} />
-        <EmptyState icon={<CheckIcon />} title="אין עודפים ואין מלאי שלא זז">
-          <p>
-            אין פריט עם מלאי ל-יותר מ-<span className="num">{formatNumber(settings.overstockDays)}</span> ימים, ואין פריט במלאי שלא נמכר{" "}
-            <span className="num">{formatNumber(settings.deadDays)}</span> ימים.
-          </p>
-          <p>אם זה נראה לא נכון, ייתכן שנתוני המלאי מקומקס עוד לא נטענו.</p>
-        </EmptyState>
+        <DataNotesBlock notes={data.notes} stores={stores} storesEffect="ולכן אי אפשר לדעת עדיין אילו עודפים יש." />
+        {stockUnknown ? (
+          <EmptyState title="עוד אין רשימת עודפים">
+            <p>הרשימה נשענת על המלאי בכל המחסנים. אחרי שהמחסנים יסווגו, היא תתמלא לפי המלאי האמיתי.</p>
+          </EmptyState>
+        ) : (
+          <EmptyState icon={<CheckIcon />} title="אין עודפים ואין מלאי שלא זז">
+            <p>
+              אין פריט עם מלאי ל-יותר מ-<span className="num">{formatNumber(settings.overstockDays)}</span> ימים, ואין פריט במלאי שלא נמכר{" "}
+              <span className="num">{formatNumber(settings.deadDays)}</span> ימים.
+            </p>
+            <p>אם זה נראה לא נכון, ייתכן שנתוני המלאי מקומקס עוד לא נטענו.</p>
+          </EmptyState>
+        )}
       </>
     );
   }
@@ -44,7 +61,7 @@ export function StuckView({ data, basePath = "/procurement" }: { data: StuckData
         ) : null}
       </header>
 
-      <DataNotesBlock notes={data.notes} />
+      <DataNotesBlock notes={data.notes} stores={stores} storesEffect="ולכן רשימת העודפים והמלאי שלא זז חלקית." />
 
       <ul className="flex flex-col">
         {data.lines.map((line) => (
