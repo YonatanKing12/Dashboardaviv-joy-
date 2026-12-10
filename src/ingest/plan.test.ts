@@ -58,7 +58,9 @@ describe("identifyFile", () => {
   });
 
   it("קובץ לא מוכר, תאריך פגום וקבצים אסורים", () => {
-    expect(identifyFile("Reward_For_Prt.txt")).toBeNull();
+    expect(identifyFile("Mivza_Prt.txt")).toBeNull();
+    expect(identifyFile("Reward_For_Prt.txt")?.def.handling).toBe("land");
+    expect(identifyFile("Hr_Work_08.11.26.txt")?.def.handling).toBe("land");
     expect(identifyFile("DailySales_99.99.26.txt")).toBeNull();
     expect(identifyFile("DailySales_08.11.26.txt.bak")).toBeNull();
     expect(identifyFile("Customers.txt")?.def.handling).toBe("blocked");

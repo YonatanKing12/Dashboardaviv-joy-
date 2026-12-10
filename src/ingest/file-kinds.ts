@@ -48,7 +48,10 @@ export type FileKind =
   | "doc270_header"
   | "doc470_header"
   | "hechzer_spk_header"
-  | "hechzer_spk_lines";
+  | "hechzer_spk_lines"
+  | "hr_work"
+  | "original_targets"
+  | "reward_for_prt";
 
 export type FileHandling = "parse" | "land" | "blocked";
 
@@ -106,6 +109,11 @@ export const FILE_KINDS: readonly FileKindDef[] = [
   // החזרות לספק: parsers/receipts.ts.
   def("hechzer_spk_header", "dated", "parse", ["HechzerSpk_Header_{date}.txt", "Header_HechzerSpk_{date}.txt"]),
   def("hechzer_spk_lines", "dated", "parse", ["HechzerSpk_Lines_{date}.txt", "Lines_HechzerSpk_{date}.txt"]),
+  // חומר הגלם של מדדי השכר (שעות עבודה, יעדים, תגמול לפריט). נוחתים בלבד עד שהמבנה שלהם
+  // יאומת מול קובץ אמיתי (הגירה 0041). אין בהם שמות של לקוחות.
+  def("hr_work", "dated", "land", ["Hr_Work_{date}.txt"]),
+  def("original_targets", "dated", "land", ["Original_Targets_{date}.txt"]),
+  def("reward_for_prt", "master", "land", ["Reward_For_Prt.txt"]),
   // יומן הנהלת החשבונות (חובה וזכות). חסום כמו Customers ו-Users: בעמודת הפרטים שלו
   // יש שמות של לקוחות פרטיים, ואין לו שימוש. במרשם הוא מכובה (הגירה 0035).
   def("htnu", "dated", "blocked", ["Htnu_{date}.txt"]),
