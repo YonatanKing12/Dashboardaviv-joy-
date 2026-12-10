@@ -76,6 +76,55 @@ describe("readAll", () => {
   });
 });
 
+describe("readAll: הטבלה משתנה בין דף לדף", () => {
+  /** שאילתה ממוינת לפי id מעל מערך שאפשר לשנות בין בקשה לבקשה. */
+  const paged = (table: { id: number }[], onRequest: (n: number) => void) => {
+    let n = 0;
+    return (from: number, to: number) => {
+      n += 1;
+      onRequest(n);
+      const sorted = [...table].sort((a, b) => a.id - b.id);
+      return Promise.resolve({ data: sorted.slice(from, to + 1), error: null, count: sorted.length });
+    };
+  };
+
+  it("שורה שנוספה בתחילת המיון בין הדפים: הקריאה מתחילה מחדש, בלי שורה כפולה ובלי שורה חסרה", async () => {
+    const table = Array.from({ length: 1500 }, (_, i) => ({ id: i + 1 }));
+    const all = await readAll<{ id: number }>(
+      "הדברים",
+      paged(table, (n) => {
+        if (n === 2) table.push({ id: 0 });
+      }),
+    );
+    expect(all).toHaveLength(1501);
+    expect(new Set(all.map((r) => r.id)).size).toBe(1501);
+  });
+
+  it("שורה שנמחקה בין הדפים: הקריאה מתחילה מחדש ומחזירה את המצב העדכני", async () => {
+    const table = Array.from({ length: 1500 }, (_, i) => ({ id: i + 1 }));
+    const all = await readAll<{ id: number }>(
+      "הדברים",
+      paged(table, (n) => {
+        if (n === 2) table.shift();
+      }),
+    );
+    expect(all.map((r) => r.id)).toEqual(Array.from({ length: 1499 }, (_, i) => i + 2));
+  });
+
+  it("טבלה שמשתנה בכל בקשה: שגיאה גלויה אחרי כמה ניסיונות, לא תוצאה חלקית", async () => {
+    const table = Array.from({ length: 1500 }, (_, i) => ({ id: i + 1 }));
+    let next = 0;
+    const read = readAll<{ id: number }>(
+      "הדברים",
+      paged(table, () => {
+        table.push({ id: (next -= 1) });
+      }),
+    );
+    await expect(read).rejects.toBeInstanceOf(IncompleteReadError);
+    await expect(read).rejects.toThrow("השתנ");
+  });
+});
+
 describe("readAllByIds", () => {
   it("רשימת מזהים ארוכה נכשלת בבקשה אחת, ועוברת בקבוצות", async () => {
     const fake = fakeSupabase({ "app.things": rows(4000) }, { maxFilterChars: 2000 });
