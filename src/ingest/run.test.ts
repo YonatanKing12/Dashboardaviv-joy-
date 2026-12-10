@@ -925,6 +925,41 @@ describe("תעודות כניסה והחזרות לספק", () => {
     expect(db.lastRun().outcome?.steps).toContainEqual(expect.objectContaining({ step: "receipts", removedLines: 1, keptLines: 1 }));
   });
 
+  it("תעודה שנשלחה שוב כשהשורות מוספרו מחדש: החלטה אינה עוברת לפריט אחר. התעודה לא מתעדכנת, והריצה חלקית עם הסבר", async () => {
+    const { db, ftp, run } = setup(purchaseDay());
+    await run();
+    // החלטה על שורה 1 (פריט 1001). קומקס מחק את השורה, והשורה של פריט 1002 קיבלה את המספר 1.
+    db.decidedReceiptLines.add("270|152714|1");
+    ftp.put(
+      `Doc270_Lines_${D}.txt`,
+      file(
+        receiptLineRow(2709001, 1, 1002, "2.0", "40.5000", "81.0000", 152714),
+        receiptLineRow(2709002, 1, 1002, "6.0", "40.0000", "240.0000", 152720),
+      ),
+    );
+    ftp.put(
+      `DailyBuy_${D}.txt`,
+      file(
+        dailyBuyRow(3, TODAY, 1002, "2.0", "81.0000", 151),
+        dailyBuyRow(12, TODAY, 1002, "6.0", "240.0000", 204),
+        dailyBuyRow(12, TODAY, 1001, "-1.0", "-65.0000", 151),
+      ),
+    );
+    const second = await run();
+
+    expect(second).toMatchObject({ status: "partial", failedStep: null });
+    // התעודה נשארה כפי שהייתה: שורה 1 היא עדיין פריט 1001, וההחלטה עדיין עליו.
+    expect(db.receipt("270", 152714)?.lines).toEqual([
+      { line_no: 1, product_id: productId(db, 1001), qty: 12, unit_cost: 65 },
+      { line_no: 2, product_id: productId(db, 1002), qty: 2, unit_cost: 40.5 },
+    ]);
+    // התעודה האחרת באותו קובץ מתעדכנת כרגיל.
+    expect(db.receipt("270", 152720)?.lines).toEqual([{ line_no: 1, product_id: productId(db, 1002), qty: 6, unit_cost: 40 }]);
+    const issues = db.file("doc270_lines", TODAY)?.issues ?? [];
+    expect(issues.filter((i) => i.severity === "rejected").map((i) => i.reason).join("\n")).toContain("2709001");
+    expect(db.lastRun().outcome?.steps).toContainEqual(expect.objectContaining({ step: "receipts", conflictDocs: ["2709001"] }));
+  });
+
   it("בלי DailyBuy אין מחסן וספק: התעודות לא נכתבות והריצה חלקית; כשהקובץ מגיע הן נטענות", async () => {
     const { db, ftp, run } = setup(purchaseDay({ [`DailyBuy_${D}.txt`]: null }));
     const first = await run();

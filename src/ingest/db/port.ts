@@ -73,7 +73,17 @@ export type DayReplaceResult = { written: number; removed: number };
  * תעודה ואינן בחדשה, ונמחקו. keptLines: שורות כאלה שנשארו, כי החלטה במסך התעודות
  * מצביעה עליהן.
  */
-export type ReceiptsWriteResult = { documents: number; lines: number; removedLines: number; keptLines: number };
+export type ReceiptsWriteResult = {
+  documents: number;
+  lines: number;
+  removedLines: number;
+  keptLines: number;
+  /**
+   * מספרי תעודות שלא עודכנו: נשלחו שוב כשבמספר שורה שיש עליו החלטה נמצא עכשיו פריט אחר.
+   * עדכון היה מעביר את ההחלטה בשקט לפריט האחר. התעודה נשארת כפי שהייתה.
+   */
+  conflictDocs: string[];
+};
 
 /** written: שורות עלות שנוספו או עודכנו. unchanged: לא נכתבו, כי העלות לא השתנתה. */
 export type CostsWriteResult = { written: number; unchanged: number };

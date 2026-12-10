@@ -653,7 +653,7 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
           ],
           runId,
         ),
-      ).toEqual({ documents: 2, lines: 3, removedLines: 0, keptLines: 0 });
+      ).toEqual({ documents: 2, lines: 3, removedLines: 0, keptLines: 0, conflictDocs: [] });
       const testReceipts = `from core.receipts r where (r.comax_doc_type, r.comax_doc_id) in (('270', 98501), ('hechzer_spk', 2798502))`;
       expect(psql(`select string_agg(r.kind || ':' || r.doc_number || ':' || r.received_on || ':' || r.ingest_run_id, ',' order by r.comax_doc_id) ${testReceipts}`)).toBe(
         `receipt:2798501:${day}:${runId},supplier_return:272798502:${day}:${runId}`,
@@ -661,7 +661,7 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
       // תעודה שנשלחה שוב ביום מאוחר יותר ובלי שורה 2: היא מחליפה את עצמה, ויום הכניסה לא זז קדימה
       expect(
         await db.upsertReceipts([{ ...receiptDoc(98501, [{ line_no: 1, product_id: p1, qty: 3, unit_cost: 11 }]), received_on: addDays(day, 1), supplier_id: sid2 }], runId),
-      ).toEqual({ documents: 1, lines: 1, removedLines: 1, keptLines: 0 });
+      ).toEqual({ documents: 1, lines: 1, removedLines: 1, keptLines: 0, conflictDocs: [] });
       expect(
         psql(`select r.received_on, r.supplier_id, count(l.id), sum(l.qty)::float, sum(l.line_total)::float
               from core.receipts r join core.receipt_lines l on l.receipt_id = r.id
@@ -676,9 +676,29 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
         lines: 1,
         removedLines: 0,
         keptLines: 1,
+        conflictDocs: [],
       });
-      expect(psql(`select string_agg(l.line_no::text, ',' order by l.line_no) from core.receipt_lines l join core.receipts r on r.id = l.receipt_id where r.comax_doc_id = 98501 and r.comax_doc_type = '270'`)).toBe("1,5");
-      expect(await db.upsertReceipts([], runId)).toEqual({ documents: 0, lines: 0, removedLines: 0, keptLines: 0 });
+      const linesOf98501 = `select string_agg(l.line_no || ':' || l.product_id || ':' || l.qty::float, ',' order by l.line_no) from core.receipt_lines l join core.receipts r on r.id = l.receipt_id where r.comax_doc_id = 98501 and r.comax_doc_type = '270'`;
+      expect(psql(linesOf98501)).toBe(`1:${p1}:3,5:${p1}:1`);
+      // השורות מוספרו מחדש: בשורה 1, שיש עליה החלטה, נמצא עכשיו פריט אחר. התעודה אינה מתעדכנת
+      // (ההחלטה הייתה עוברת לפריט האחר), והתעודה האחרת באותה קריאה נכתבת כרגיל.
+      expect(
+        await db.upsertReceipts(
+          [
+            receiptDoc(98501, [{ line_no: 1, product_id: p3, qty: 9, unit_cost: 2 }]),
+            receiptDoc(98504, [{ line_no: 1, product_id: p3, qty: 1, unit_cost: 2 }]),
+          ],
+          runId,
+        ),
+      ).toEqual({ documents: 1, lines: 1, removedLines: 0, keptLines: 0, conflictDocs: ["2798501"] });
+      expect(psql(linesOf98501)).toBe(`1:${p1}:3,5:${p1}:1`);
+      expect(psql(`select count(*) from core.receipts where comax_doc_id = 98504 and comax_doc_type = '270'`)).toBe("1");
+      // אותו פריט באותה שורה: עדכון רגיל, גם כשיש עליה החלטה.
+      expect(
+        (await db.upsertReceipts([receiptDoc(98501, [{ line_no: 1, product_id: p1, qty: 4, unit_cost: 11 }, { line_no: 5, product_id: p1, qty: 1, unit_cost: 1 }])], runId)).conflictDocs,
+      ).toEqual([]);
+      expect(psql(linesOf98501)).toBe(`1:${p1}:4,5:${p1}:1`);
+      expect(await db.upsertReceipts([], runId)).toEqual({ documents: 0, lines: 0, removedLines: 0, keptLines: 0, conflictDocs: [] });
       await expect(db.upsertReceipts([receiptDoc(98503, [])], runId)).rejects.toThrow(/at least one line/);
       await expect(db.upsertReceipts([receiptDoc(98503, [{ line_no: 1, product_id: p1, qty: 0, unit_cost: 1 }])], runId)).rejects.toThrow(/qty > 0/);
       await expect(

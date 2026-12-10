@@ -309,17 +309,21 @@ export function createSupabaseIngestDb(client: SupabaseClient): IngestDb {
 
     // ── core: תעודות ──
     async upsertReceipts(docs, runId) {
-      const total: ReceiptsWriteResult = { documents: 0, lines: 0, removedLines: 0, keptLines: 0 };
+      const total: ReceiptsWriteResult = { documents: 0, lines: 0, removedLines: 0, keptLines: 0, conflictDocs: [] };
       // כל תעודה שלמה בתוך אצווה אחת, כך שתעודה נכתבת כולה או לא נכתבת.
       for (const batch of chunks(docs, RECEIPT_DOC_BATCH)) {
-        const r = await call<{ documents: number; lines: number; removed_lines: number; kept_lines: number }>(
-          "upsert_receipts",
-          { p_run_id: runId, p_docs: batch },
-        );
+        const r = await call<{
+          documents: number;
+          lines: number;
+          removed_lines: number;
+          kept_lines: number;
+          conflict_docs?: unknown;
+        }>("upsert_receipts", { p_run_id: runId, p_docs: batch });
         total.documents += Number(r.documents);
         total.lines += Number(r.lines);
         total.removedLines += Number(r.removed_lines);
         total.keptLines += Number(r.kept_lines);
+        if (Array.isArray(r.conflict_docs)) total.conflictDocs.push(...r.conflict_docs.map(String));
       }
       return total;
     },

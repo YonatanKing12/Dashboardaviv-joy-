@@ -907,7 +907,15 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
       removedLines: written?.removedLines ?? 0,
       keptLines: written?.keptLines ?? 0,
       costsWritten: result.costs?.written ?? 0,
+      ...(written && written.conflictDocs.length > 0 ? { conflictDocs: written.conflictDocs } : {}),
     });
+    // תעודה שנשלחה שוב ושורה שיש עליה החלטה מחזיקה עכשיו פריט אחר: המסד לא עדכן אותה.
+    // זו שגיאה שמישהו צריך לראות, ולכן היא נרשמת על קובץ השורות והריצה חלקית.
+    const conflictIssues: ParseIssue[] = (written?.conflictDocs ?? []).map((docNumber) => ({
+      lineNo: null,
+      severity: "rejected",
+      reason: `תעודה ${docNumber} נשלחה שוב, ובשורה שיש עליה החלטה נמצא עכשיו פריט אחר. התעודה לא עודכנה, כדי שההחלטה לא תעבור לפריט אחר. צריך לבדוק אותה ידנית`,
+    }));
 
     const close = async (
       target: { name: string; landed: Landed } | null,
@@ -941,7 +949,7 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
     await close(
       lines,
       lineCount(receipts.docs),
-      [...parsedLines.issues, ...result.stubIssues, ...receipts.lineIssues],
+      [...parsedLines.issues, ...result.stubIssues, ...receipts.lineIssues, ...conflictIssues],
       linesFailure,
     );
     await close(

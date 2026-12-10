@@ -497,7 +497,7 @@ export class MemoryDb implements IngestDb {
   // ── core: תעודות ──
   async upsertReceipts(docs: readonly ReceiptDocCore[], runId: number): Promise<ReceiptsWriteResult> {
     this.guard("upsertReceipts");
-    const result: ReceiptsWriteResult = { documents: 0, lines: 0, removedLines: 0, keptLines: 0 };
+    const result: ReceiptsWriteResult = { documents: 0, lines: 0, removedLines: 0, keptLines: 0, conflictDocs: [] };
     const seen = new Set<string>();
     for (const doc of docs) {
       const key = `${doc.comax_doc_type}|${doc.comax_doc_id}`;
@@ -507,6 +507,16 @@ export class MemoryDb implements IngestDb {
       if (doc.lines.some((l) => l.qty <= 0 || l.unit_cost < 0 || l.line_no <= 0)) throw new Error("check: receipt_lines");
       if (new Set(doc.lines.map((l) => l.line_no)).size !== doc.lines.length) throw new Error("unique: receipt_lines");
       const prev = this.receipts.get(key);
+      // מספר שורה שיש עליו החלטה ועכשיו יש בו פריט אחר: התעודה אינה מתעדכנת.
+      const moved = (prev?.lines ?? []).some(
+        (old) =>
+          this.decidedReceiptLines.has(`${key}|${old.line_no}`) &&
+          doc.lines.some((l) => l.line_no === old.line_no && l.product_id !== old.product_id),
+      );
+      if (moved) {
+        result.conflictDocs.push(prev?.doc_number ?? doc.doc_number);
+        continue;
+      }
       const fresh = new Set(doc.lines.map((l) => l.line_no));
       const lines = doc.lines.map((l) => ({ ...l }));
       for (const old of prev?.lines ?? []) {

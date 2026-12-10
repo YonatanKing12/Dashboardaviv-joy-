@@ -3,6 +3,7 @@
 -- שימו לב: שתי הפונקציות כאן מכילות DELETE, ולכן ההגירה נפרדת מ-0032, שהיא תוספת בלבד.
 --   ingest.upsert_receipts        מוחקת רק שורות של תעודה שנשלחה שוב ואינן בגרסה החדשה
 --                                 שלה, ורק כשאין החלטה שמצביעה עליהן. תעודות אינן נמחקות.
+--                                 תעודה שהחלטה בה הייתה עוברת לפריט אחר אינה מתעדכנת.
 --   ingest.replace_transfers_day  מוחקת את ההעברות של יום אחד (ושל התעודות שברשימה)
 --                                 ומכניסה אותן מחדש, כמו החלפת יום במכר.
 
@@ -17,8 +18,12 @@
 -- תעודות שאינן ברשימה לא נוגעים בהן, ורשימה ריקה אינה עושה דבר.
 -- received_on של תעודה קיימת אינו זז קדימה: זה היום שממנו נספר חלון ההחזרה, ותעודה
 -- שתופיע שוב בקובץ של יום מאוחר יותר לא תאריך אותו.
--- הכול בטרנזקציה אחת: כל התעודות נכתבות, או אף אחת.
--- מחזירה {documents, lines, removed_lines, kept_lines}.
+-- תעודה שנשלחה שוב כשבמספר שורה שיש עליו החלטה נמצא עכשיו פריט אחר (קומקס מספר מחדש
+-- את השורות כששורה נמחקת) אינה מתעדכנת כלל: ההחלטה הייתה עוברת בשקט לפריט אחר, והפריט
+-- הזה היה נראה מטופל. התעודה נשארת כפי שהייתה ומוחזרת ב-conflict_docs, כדי שהצינור ירשום
+-- אותה כשגיאה. שאר התעודות נכתבות כרגיל.
+-- הכול בטרנזקציה אחת: כל התעודות (חוץ מאלה שב-conflict_docs) נכתבות, או אף אחת.
+-- מחזירה {documents, lines, removed_lines, kept_lines, conflict_docs: [doc_number, ...]}.
 create function ingest.upsert_receipts(p_run_id bigint, p_docs jsonb)
 returns jsonb
 language plpgsql
@@ -30,6 +35,8 @@ declare
   v_lines   integer;
   v_removed integer;
   v_kept    integer;
+  v_conflicts jsonb;
+  v_docs_in   jsonb;
 begin
   if not exists (select 1 from raw.ingest_runs r where r.id = p_run_id and r.status = 'running') then
     raise exception 'ingest.upsert_receipts: run % is not running', coalesce(p_run_id::text, 'NULL');
@@ -38,7 +45,8 @@ begin
     raise exception 'ingest.upsert_receipts: p_docs must be a json array';
   end if;
   if jsonb_array_length(p_docs) = 0 then
-    return jsonb_build_object('documents', 0, 'lines', 0, 'removed_lines', 0, 'kept_lines', 0);
+    return jsonb_build_object('documents', 0, 'lines', 0, 'removed_lines', 0, 'kept_lines', 0,
+                              'conflict_docs', '[]'::jsonb);
   end if;
 
   if exists (
@@ -80,11 +88,35 @@ begin
     raise exception 'ingest.upsert_receipts: a line number appears twice in one document';
   end if;
 
+  -- תעודות שבהן מספר שורה שיש עליו החלטה מחזיק עכשיו פריט אחר: לא נוגעים בהן.
+  select coalesce(jsonb_agg(c.key), '[]'::jsonb)
+  into v_conflicts
+  from (
+    select distinct jsonb_build_object('comax_doc_type', d.comax_doc_type, 'comax_doc_id', d.comax_doc_id,
+                                       'doc_number', r.doc_number) as key
+    from jsonb_to_recordset(p_docs) as d(comax_doc_type text, comax_doc_id bigint, lines jsonb)
+    join core.receipts r on r.comax_doc_type = d.comax_doc_type and r.comax_doc_id = d.comax_doc_id
+    join core.receipt_lines rl on rl.receipt_id = r.id
+    cross join lateral jsonb_to_recordset(d.lines) as l(line_no integer, product_id integer)
+    where l.line_no = rl.line_no
+      and l.product_id <> rl.product_id
+      and exists (select 1 from app.receipt_decisions x where x.receipt_line_id = rl.id)
+  ) c;
+
+  select coalesce(jsonb_agg(e.doc), '[]'::jsonb)
+  into v_docs_in
+  from jsonb_array_elements(p_docs) as e(doc)
+  where not exists (
+    select 1 from jsonb_array_elements(v_conflicts) as c(key)
+    where c.key ->> 'comax_doc_type' = e.doc ->> 'comax_doc_type'
+      and (c.key ->> 'comax_doc_id')::bigint = (e.doc ->> 'comax_doc_id')::bigint
+  );
+
   insert into core.receipts as r
     (comax_doc_type, comax_doc_id, doc_number, kind, supplier_id, store_id, received_on, total_cost, ingest_run_id)
   select d.comax_doc_type, d.comax_doc_id, d.doc_number, d.kind, d.supplier_id, d.store_id, d.received_on,
          d.total_cost, p_run_id
-  from jsonb_to_recordset(p_docs)
+  from jsonb_to_recordset(v_docs_in)
     as d(comax_doc_type text, comax_doc_id bigint, doc_number text, kind text, supplier_id integer,
          store_id integer, received_on date, total_cost numeric)
   on conflict (comax_doc_type, comax_doc_id) do update
@@ -99,7 +131,7 @@ begin
 
   with fresh as materialized (
     select r.id as receipt_id, l.line_no
-    from jsonb_to_recordset(p_docs) as d(comax_doc_type text, comax_doc_id bigint, lines jsonb)
+    from jsonb_to_recordset(v_docs_in) as d(comax_doc_type text, comax_doc_id bigint, lines jsonb)
     join core.receipts r on r.comax_doc_type = d.comax_doc_type and r.comax_doc_id = d.comax_doc_id
     cross join lateral jsonb_to_recordset(d.lines) as l(line_no integer)
   ),
@@ -121,7 +153,7 @@ begin
 
   insert into core.receipt_lines as rl (receipt_id, line_no, product_id, qty, unit_cost)
   select r.id, l.line_no, l.product_id, l.qty, l.unit_cost
-  from jsonb_to_recordset(p_docs) as d(comax_doc_type text, comax_doc_id bigint, lines jsonb)
+  from jsonb_to_recordset(v_docs_in) as d(comax_doc_type text, comax_doc_id bigint, lines jsonb)
   join core.receipts r on r.comax_doc_type = d.comax_doc_type and r.comax_doc_id = d.comax_doc_id
   cross join lateral jsonb_to_recordset(d.lines)
     as l(line_no integer, product_id integer, qty numeric, unit_cost numeric)
@@ -132,7 +164,9 @@ begin
   get diagnostics v_lines = row_count;
 
   return jsonb_build_object('documents', v_docs, 'lines', v_lines,
-                            'removed_lines', v_removed, 'kept_lines', v_kept);
+                            'removed_lines', v_removed, 'kept_lines', v_kept,
+                            'conflict_docs', (select coalesce(jsonb_agg(c.key ->> 'doc_number'), '[]'::jsonb)
+                                              from jsonb_array_elements(v_conflicts) as c(key)));
 end;
 $$;
 
