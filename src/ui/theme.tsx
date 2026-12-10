@@ -80,7 +80,7 @@ export function ThemeToggle({ className }: { className?: string }) {
             title={label}
             onClick={() => setPreference(value)}
             className={cx(
-              "grid size-10 place-items-center rounded-full transition-colors duration-(--duration-fast)",
+              "grid size-11 place-items-center rounded-full transition-colors duration-(--duration-fast)",
               selected ? "bg-surface text-ink ring-1 ring-line-strong" : "text-ink-faint hover:text-ink",
             )}
           >

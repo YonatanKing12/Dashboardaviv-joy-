@@ -59,7 +59,7 @@ export function Tabs({ label, tabs, defaultTab, value, onChange, className }: Ta
         role="tablist"
         aria-label={label}
         onKeyDown={onKeyDown}
-        className="flex gap-1 overflow-x-auto border-b border-line [scrollbar-width:none]"
+        className="flex gap-0.5 overflow-x-auto border-b border-line [scrollbar-width:none] md:gap-1"
       >
         {tabs.map((tab) => {
           const selected = tab.id === activeId;
@@ -78,7 +78,7 @@ export function Tabs({ label, tabs, defaultTab, value, onChange, className }: Ta
               tabIndex={selected ? 0 : -1}
               onClick={() => select(tab.id)}
               className={cx(
-                "relative -mb-px min-h-touch shrink-0 whitespace-nowrap border-b-2 px-3 text-sm transition-colors duration-(--duration-fast)",
+                "relative -mb-px min-h-touch shrink-0 whitespace-nowrap border-b-2 px-2.5 text-sm transition-colors duration-(--duration-fast) md:px-3",
                 "focus-visible:-outline-offset-2",
                 selected
                   ? "border-ink font-bold text-ink"
