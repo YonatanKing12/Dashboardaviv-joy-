@@ -84,7 +84,7 @@ import type {
 
 export const DEFAULT_LOOKBACK_DAYS = 3;
 /** אחרי כמה זמן מפסיקים להתחיל עבודה חדשה, כדי לסיים מסודר לפני מגבלת הזמן של הנתיב. */
-export const DEFAULT_BUDGET_MS = 230_000;
+export const DEFAULT_BUDGET_MS = 200_000;
 /** ריצה ש"רצה" יותר מזה נחשבת ריצה שנקטעה. */
 export const STALE_RUN_MINUTES = 20;
 /** כמה שמות של קבצים לא מוכרים נרשמים בריצה. */

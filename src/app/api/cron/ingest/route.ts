@@ -27,7 +27,7 @@ import { runIngest } from "@/ingest/run";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-/** שניות. התזמור מפסיק להתחיל עבודה חדשה אחרי 230 שניות (DEFAULT_BUDGET_MS) כדי לסיים מסודר. */
+/** שניות. התזמור מפסיק להתחיל עבודה חדשה אחרי 200 שניות (DEFAULT_BUDGET_MS) כדי לסיים מסודר. */
 export const maxDuration = 300;
 
 const NO_STORE = { "Cache-Control": "no-store" };
