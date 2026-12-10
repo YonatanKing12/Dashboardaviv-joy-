@@ -43,6 +43,9 @@ const STATES = [
   { id: "empty", label: "אין מה להעביר" },
   { id: "nostock", label: "אין מלאי" },
   { id: "nosetup", label: "אין הגדרות" },
+  { id: "unclassified", label: "אף מחסן לא מסווג" },
+  { id: "unclassified-buyer", label: "לא מסווג, קניין" },
+  { id: "some-unclassified", label: "חלק לא מסווגים" },
   { id: "manager", label: "מנהל סניף" },
   { id: "manager-empty", label: "מנהל, בלי דוח" },
 ];
@@ -107,18 +110,23 @@ export default async function WarehousePreviewPage({
         />
       );
     } else {
-      const lines = state === "" ? LIVE_LINES : [];
+      // המצב האמיתי לפני שהבעלים מסווג מחסנים: כולם "לא מסווג", ולכן אף אחד לא משתתף.
+      const noneClassified = state.startsWith("unclassified");
+      const lines = state === "" || state === "some-unclassified" ? LIVE_LINES : [];
       content = (
         <TransfersScreen
           {...common}
+          stores={noneClassified ? STORES.map((s) => ({ ...s, role: "excluded" as const })) : STORES}
+          unclassifiedStores={noneClassified ? 30 : state === "some-unclassified" ? 2 : 0}
+          canClassify={state !== "unclassified-buyer"}
           mode="live"
           stockDate={state === "nostock" ? null : STOCK_DATE}
           report={null}
           view={buildTransferView(lines, STORES, { storeId, departmentId }, pageParam(query))}
           totalBeforeFilter={lines.length}
           shortageCount={state === "" ? SHORTAGE_COUNT : 0}
-          hasDefaults={state !== "nosetup"}
-          hasCentral
+          hasDefaults={state !== "nosetup" && !noneClassified}
+          hasCentral={!noneClassified}
         />
       );
     }

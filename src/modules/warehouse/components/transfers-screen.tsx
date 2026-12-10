@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { formatDate, formatDateTime, formatNumber } from "@/lib/format";
-import { ButtonLink, DownloadLink, EmptyState, Pager, Stat, StatGroup } from "@/ui";
+import { CLASSIFY_STORES_HREF, unclassifiedStoresTitle } from "@/lib/data-gaps";
+import { ButtonLink, DownloadLink, EmptyState, Pager, Stat, StatGroup, UnclassifiedStoresNotice } from "@/ui";
 import { WarehouseIcon } from "@/ui/icons";
 import type { TransferView } from "../domain/view";
 import type {
@@ -12,6 +13,7 @@ import type {
   StoreInfo,
 } from "../types";
 import { DeleteReportButton } from "./delete-report-button";
+import { transfersEmptyReason } from "./empty-reason";
 import { FilterBar } from "./filter-bar";
 import { hrefWith } from "./href";
 import { SaveReportButton } from "./save-report-button";
@@ -45,6 +47,10 @@ export type TransfersScreenProps = {
   /** האם הוגדרו מינימום ומקסימום למחסן כלשהו, והאם סווג מחסן מרכזי. */
   hasDefaults: boolean;
   hasCentral: boolean;
+  /** כמה מחסנים עוד לא סווגו (mart.data_status), כשידוע. המלאי שלהם לא נספר ולא משתתף. */
+  unclassifiedStores?: number | null;
+  /** הבעלים מסווג מחסנים בעצמו ומקבל קישור למסך; לשאר נאמר מי עושה את זה. */
+  canClassify?: boolean;
   actions: { save: SaveReportAction; setDone: SetLineDoneAction; remove: DeleteReportAction };
 };
 
@@ -68,8 +74,18 @@ export function TransfersScreen(props: TransfersScreenProps) {
   const hrefFor = (page: number) =>
     hrefWith(path, { store: props.lockedStore ? null : storeId, dept: departmentId, page: page > 1 ? page : null, fresh });
 
+  const emptyReason =
+    mode === "live" && (props.totalBeforeFilter === 0 || !props.stockDate)
+      ? transfersEmptyReason({
+          stockDate: props.stockDate,
+          hasParticipating: props.stores.some((s) => s.role !== "excluded"),
+          hasDefaults: props.hasDefaults,
+          hasCentral: props.hasCentral,
+        })
+      : null;
+
   // ── אין מלאי בכלל ──
-  if (mode === "live" && !props.stockDate) {
+  if (emptyReason === "no-stock") {
     return (
       <EmptyState icon={<WarehouseIcon />} title="עוד לא נטען מלאי">
         <p>ההמלצות מחושבות מהמלאי שמגיע מקומקס בכל לילה. עד שהמלאי ייטען בפעם הראשונה אין ממה לחשב.</p>
@@ -78,21 +94,45 @@ export function TransfersScreen(props: TransfersScreenProps) {
     );
   }
 
-  // ── אין הגדרות ──
-  if (mode === "live" && props.totalBeforeFilter === 0 && (!props.hasDefaults || !props.hasCentral)) {
+  // ── אף מחסן לא מסווג כסניף או כמחסן מרכזי ──
+  if (emptyReason === "no-stores") {
+    const waiting = unclassifiedStoresTitle(props.unclassifiedStores);
     return (
       <EmptyState
         icon={<WarehouseIcon />}
-        title={props.hasDefaults ? "לא סומן מחסן מרכזי" : "עוד לא הוגדרו מינימום ומקסימום"}
+        title="עוד לא סווגו סניפים ומחסנים"
         action={
-          props.hasDefaults ? null : (
+          props.canClassify ? (
+            <ButtonLink href={CLASSIFY_STORES_HREF} variant="primary">
+              סיווג המחסנים
+            </ButtonLink>
+          ) : null
+        }
+      >
+        <p>
+          העברות מחושבות רק בין מחסנים שסווגו כסניף, כמחסן של סניף או כמחסן מרכזי. כרגע אף מחסן לא מסווג כך
+          {waiting ? `: ${waiting}` : ""}, ולכן אין המלצות. זה לא אומר שאין מה להעביר.
+        </p>
+        {props.canClassify ? null : <p>את הסיווג עושה בעל המערכת, במסך ההגדרות.</p>}
+      </EmptyState>
+    );
+  }
+
+  // ── אין הגדרות ──
+  if (emptyReason === "no-defaults" || emptyReason === "no-central") {
+    return (
+      <EmptyState
+        icon={<WarehouseIcon />}
+        title={emptyReason === "no-central" ? "לא סומן מחסן מרכזי" : "עוד לא הוגדרו מינימום ומקסימום"}
+        action={
+          emptyReason === "no-central" ? null : (
             <ButtonLink href={`${basePath}/minmax`} variant="primary">
               הגדרת מינימום ומקסימום
             </ButtonLink>
           )
         }
       >
-        {props.hasDefaults ? (
+        {emptyReason === "no-central" ? (
           <p>
             ההשלמות יוצאות קודם מהמחסן המרכזי, ואף מחסן לא מסומן כזה. הבעלים מסמן אותו במסך ההגדרות, תחת מחסנים.
           </p>
@@ -109,6 +149,13 @@ export function TransfersScreen(props: TransfersScreenProps) {
 
   return (
     <>
+      {mode === "live" ? (
+        <UnclassifiedStoresNotice
+          count={props.unclassifiedStores}
+          canClassify={props.canClassify ?? false}
+          effect="והם לא מקבלים המלצות העברה. הרשימה כאן מתייחסת רק למחסנים שכבר סווגו."
+        />
+      ) : null}
       <div className="flex flex-col gap-4">
         {report && !props.isToday ? <p className="text-lg font-bold text-ink">{report.title ?? "דוח העברות"}</p> : null}
 

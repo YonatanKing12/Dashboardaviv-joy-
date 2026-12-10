@@ -7,6 +7,7 @@ export { LinkTabs, type LinkTabItem } from "./link-tabs";
 export { BackLink } from "./back-link";
 export { Pager } from "./pager";
 export { Notice, type NoticeTone } from "./notice";
+export { UnclassifiedStoresNotice } from "./unclassified-stores-notice";
 export { Num, Money } from "./num";
 export { Badge, type BadgeTone } from "./badge";
 export { Stat, StatGroup } from "./stat";

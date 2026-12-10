@@ -23,7 +23,7 @@ export function HistoryScreen({
       header: "דוח",
       primary: true,
       cell: (r) => (
-        <Link href={`${basePath}/reports/${r.id}`} className="underline decoration-line-strong underline-offset-4">
+        <Link href={`${basePath}/reports/${r.id}`} className="inline-flex min-h-touch items-center underline decoration-line-strong underline-offset-4">
           {r.title ?? "דוח העברות"}
         </Link>
       ),

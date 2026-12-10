@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { requireModule } from "@/lib/auth";
+import { getDataFreshness } from "@/lib/data-freshness";
 import { deleteReport, saveReport, setLineDone } from "@/modules/warehouse/actions";
 import { idParam, pageParam, type RawParams } from "@/modules/warehouse/components/params";
 import { TransfersScreen } from "@/modules/warehouse/components/transfers-screen";
@@ -19,7 +20,8 @@ export default async function WarehousePage({ searchParams }: { searchParams: Pr
   const params = await searchParams;
   const departmentId = idParam(params, "dept");
   const fresh = params.fresh === "1";
-  const data = await getTodayData({ departmentId, fresh });
+  // אותה שורה שהמעטפת כבר קראה בבקשה הזאת (cache), לא קריאה נוספת למסד.
+  const [data, freshness] = await Promise.all([getTodayData({ departmentId, fresh }), getDataFreshness()]);
   const { base } = data;
 
   const isManager = data.mode === "manager";
@@ -55,6 +57,8 @@ export default async function WarehousePage({ searchParams }: { searchParams: Pr
           shortageCount={data.mode === "live" ? data.live.shortageCount : null}
           hasDefaults={base.defaults.length > 0}
           hasCentral={base.stores.some((s) => s.role === "central")}
+          unclassifiedStores={freshness.unclassifiedStores}
+          canClassify={base.user.role === "owner"}
           actions={{ save: saveReport, setDone: setLineDone, remove: deleteReport }}
         />
       )}
