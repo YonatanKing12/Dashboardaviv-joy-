@@ -40,6 +40,23 @@
     font-size: max(1rem, 1em);
   }
 
+  /*
+   * שדות תאריך ושעה ב-iOS: לדפדפן יש רוחב מינימלי משלו לשדה, והוא גובר על
+   * width: 100%. בטלפון השדה יצא רחב מהמסך ונחתך בצד. כאן הוא חוזר לרוחב של
+   * המכל, והערך מתיישר לתחילת השורה כמו בכל שדה אחר.
+   */
+  input:is([type="date"], [type="month"], [type="time"], [type="datetime-local"], [type="week"]) {
+    -webkit-appearance: none;
+    appearance: none;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  input::-webkit-date-and-time-value {
+    text-align: start;
+    margin: 0;
+  }
+
   html:has(dialog[open]) {
     overflow: hidden;
   }
