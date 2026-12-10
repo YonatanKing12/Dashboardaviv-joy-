@@ -59,6 +59,9 @@ export async function connectSftp(config: SftpConfig): Promise<FtpClient> {
         const data = await sftp.get(`/${name}`);
         if (Buffer.isBuffer(data)) return data;
         if (typeof data === "string") return Buffer.from(data, "utf8");
+        // קובץ בגודל אפס: הספרייה מחזירה undefined ולא מאגר ריק. קומקס יוצר קבצים ריקים
+        // וממלא אותם אחר כך, וכל מי שקורא להורדה כבר מדלג על קובץ ריק.
+        if (data === undefined || data === null) return new Uint8Array(0);
         throw new Error("ההורדה לא החזירה תוכן");
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
