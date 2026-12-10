@@ -16,6 +16,7 @@ export async function ShellLayout({ children }: { children: ReactNode }) {
     <AppShell
       user={{ name: user.name, email: user.email, role: user.role }}
       dataAsOf={freshness.asOf}
+      lastRunStatus={freshness.lastRunStatus}
       signOutAction={signOut}
     >
       {children}

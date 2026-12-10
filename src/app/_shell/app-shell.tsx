@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { modulesFor, phoneNavFor, type ModuleDef } from "@/lib/auth/permissions";
 import type { Role } from "@/lib/auth/roles";
+import { DATA_STATUS_HREF, freshnessNote } from "@/lib/data-gaps";
 import { formatDate } from "@/lib/format";
 import { Header } from "./header";
 import { BottomNav, SideRail, type NavItem } from "./nav";
@@ -10,6 +11,8 @@ type AppShellProps = {
   user: { name: string; email: string | null; role: Role };
   /** התאריך האחרון שהנתונים נטענו בהצלחה, או null כשעוד לא נטענו. */
   dataAsOf: Date | null;
+  /** מצב הריצה האחרונה של הצינור הלילי, כשהוא ידוע. ריצה שנכשלה מוצגת ליד "מעודכן עד". */
+  lastRunStatus?: string | null;
   signOutAction: () => Promise<void>;
   /** רק לתצוגה המקדימה ב-/dev: מציג את המעטפת כאילו זה הנתיב הנוכחי. */
   pathOverride?: string;
@@ -21,11 +24,12 @@ type AppShellProps = {
  * הניווט נבנה ממפת ההרשאות לפי התפקיד; אין כאן רשימת קישורים נפרדת. גם הבחירה
  * מה גלוי בטלפון ומה מאחורי "עוד" מגיעה משם (phoneNavFor).
  */
-export function AppShell({ user, dataAsOf, signOutAction, pathOverride, children }: AppShellProps) {
+export function AppShell({ user, dataAsOf, lastRunStatus = null, signOutAction, pathOverride, children }: AppShellProps) {
   const toItem = ({ key, path, label }: ModuleDef): NavItem => ({ key, path, label });
   const items = modulesFor(user.role).map(toItem);
   const phone = phoneNavFor(user.role);
   const hasNav = items.length > 1;
+  const note = freshnessNote({ asOf: dataAsOf, lastRunStatus }, new Date());
 
   return (
     <div className={hasNav ? "md:ps-rail" : undefined}>
@@ -39,6 +43,9 @@ export function AppShell({ user, dataAsOf, signOutAction, pathOverride, children
       <Header
         pathOverride={pathOverride}
         freshness={dataAsOf ? formatDate(dataAsOf) : null}
+        note={note}
+        // רק הבעלים רשאי לפתוח את מסך מצב הנתונים; לשאר זו הערה בלי קישור.
+        noteHref={note && user.role === "owner" ? DATA_STATUS_HREF : null}
         userMenu={<UserMenu name={user.name} email={user.email} role={user.role} signOutAction={signOutAction} />}
       />
       <main

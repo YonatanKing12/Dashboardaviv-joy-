@@ -12,7 +12,7 @@ async function noop() {
 
 /**
  * תצוגה מקדימה של המעטפת לכל תפקיד, בלי מסד ובלי כניסה.
- * ‎/dev/shell?role=manager&path=/payroll
+ * ‎/dev/shell?role=manager&path=/payroll  ‎&asof=0 | failed | partial | late
  */
 export default async function DevShellPage({
   searchParams,
@@ -26,10 +26,14 @@ export default async function DevShellPage({
   const path = current?.path ?? "/";
   const Icon = MODULE_ICONS[moduleForPath(path)?.key ?? "dashboard"];
 
+  const asOf = new Date();
+  if (params.asof === "late") asOf.setDate(asOf.getDate() - 4);
+
   return (
     <AppShell
       user={{ name: "משתמש לדוגמה", email: "user@example.com", role }}
-      dataAsOf={params.asof === "0" ? null : new Date()}
+      dataAsOf={params.asof === "0" ? null : asOf}
+      lastRunStatus={params.asof === "failed" ? "failed" : params.asof === "partial" ? "partial" : "success"}
       signOutAction={noop}
       pathOverride={path}
     >
