@@ -519,6 +519,16 @@ describe("ספקים וקישור פריט-ספק", () => {
       ])
       .sort();
 
+  it("כישלון בכתיבת הספקים אינו חוסם את המכירות: הריצה חלקית, והמכר של היום נטען", async () => {
+    const { db, run } = setup({ ...fullDay(), "Suppliers.txt": SUPPLIERS, "Prt_Spk.txt": PRT_SPK });
+    db.failOn.add("upsertSuppliers");
+    const summary = await run();
+    expect(summary).toMatchObject({ status: "partial", failedStep: null });
+    expect(db.suppliers).toHaveLength(0);
+    expect(db.salesOn(TODAY)).toHaveLength(4);
+    expect(db.file("suppliers", TODAY)?.outcome?.parseStatus).toBe("failed");
+  });
+
   it("ספקים נכתבים לפי המספר המוצג, והקישור מתורגם לפי המזהה הפנימי", async () => {
     const { db, run } = setup(withSuppliers());
     const summary = await run();
@@ -750,15 +760,42 @@ describe("תמונת מלאי מקובץ היתרות", () => {
     expect(db.stockOn(TODAY)).toHaveLength(3);
   });
 
-  it("כישלון בכתיבת המלאי: הריצה נכשלת בשלב core, הקובץ מסומן, והתמונה הקודמת נשארת", async () => {
+  it("כישלון בכתיבת המלאי: הקובץ מסומן כנכשל, התמונה הקודמת נשארת, והריצה חלקית ולא נכשלת", async () => {
     const { db, ftp, run } = stockSetup();
     await run();
     ftp.put(STOCK_FILE, file(stockRow(1001, 3, YM, "1.0")), at("2026-11-08T21:00:00Z"));
     db.failOn.add("replaceStockDay");
     const second = await run();
-    expect(second).toMatchObject({ status: "failed", failedStep: "core" });
+    expect(second).toMatchObject({ status: "partial", failedStep: null });
+    expect(second.notes.join("\n")).toContain(STOCK_FILE);
     expect(db.stockOn(TODAY)).toHaveLength(3);
     expect(db.file("prt_itrot_store", "2026-11-01")?.outcome?.parseStatus).toBe("failed");
+  });
+
+  it("קובץ היתרות נושא את ה-1 בחודש ומעובד לפני הימים האחרונים: כישלון קבוע בו אינו חוסם את המכירות", async () => {
+    // הקובץ נבדק בכל ריצה, ולכן כישלון קבוע בו היה עוצר כל לילה לפני המכירות של היום.
+    const ctx = setup(fullDay());
+    ctx.ftp.put(STOCK_FILE, SNAPSHOT, EVENING);
+    ctx.db.failOn.add("replaceStockDay");
+    for (const attempt of [1, 2]) {
+      const summary = await ctx.run();
+      expect(summary, `ריצה ${attempt}`).toMatchObject({ status: "partial", failedStep: null });
+      expect(ctx.db.salesOn(TODAY)).toHaveLength(4);
+      expect(ctx.db.saleLinesOn(TODAY)).toHaveLength(3);
+    }
+    expect(ctx.db.stockDates()).toEqual([]);
+    expect(ctx.db.lastRun().outcome?.steps).toContainEqual(
+      expect.objectContaining({ step: "step_failed", what: STOCK_FILE, failedStep: "core" }),
+    );
+  });
+
+  it("גם כישלון בנחיתת קובץ היתרות ב-raw אינו חוסם את המכירות", async () => {
+    const ctx = setup(fullDay());
+    ctx.ftp.put(STOCK_FILE, SNAPSHOT, EVENING);
+    ctx.db.failOn.add("beginFile:prt_itrot_store");
+    const summary = await ctx.run();
+    expect(summary).toMatchObject({ status: "partial", failedStep: null });
+    expect(ctx.db.salesOn(TODAY)).toHaveLength(4);
   });
 
   it("DailyInventory אינו תמונת מלאי: נוחת ב-raw בלבד", async () => {
@@ -1129,14 +1166,29 @@ describe("תעודות העברה (470)", () => {
     expect(db.file("doc470_lines", TODAY)?.outcome?.parseStatus).toBe("failed");
   });
 
-  it("כישלון בכתיבת ההעברות: הריצה נכשלת בשלב core, וההעברות הקודמות נשארות", async () => {
+  it("כישלון בכתיבת ההעברות: ההעברות הקודמות נשארות, הקבצים מסומנים כנכשלים, והריצה חלקית ולא נכשלת", async () => {
     const { db, ftp, run } = transferDay();
     await run();
     ftp.put(`Doc470_Lines_${D}.txt`, file(transferLineRow(4719001, 1, 1001, "9.0", 152800)));
     db.failOn.add("replaceTransfersDay");
     const summary = await run();
-    expect(summary).toMatchObject({ status: "failed", failedStep: "core" });
+    expect(summary).toMatchObject({ status: "partial", failedStep: null });
     expect(db.transfersOn(TODAY)).toHaveLength(3);
+    expect(db.file("doc470_lines", TODAY)?.outcome?.parseStatus).toBe("failed");
+  });
+
+  it("קובצי העברות ישנים שנכשלים שוב ושוב אינם חוסמים את המכירות של היום", async () => {
+    // קובץ תעודות שלא פוענח נמשך שוב כל עוד הוא בשרת, והיום שלו מעובד לפני היום הנוכחי.
+    const OLD = "05.11.26";
+    const { db, ftp, run } = transferDay({ [`Doc470_Header_${D}.txt`]: null, [`Doc470_Lines_${D}.txt`]: null });
+    ftp.put(`Doc470_Header_${OLD}.txt`, file(transferHeaderRow(4719001, "2026-11-05", 3, 12, 152800)));
+    ftp.put(`Doc470_Lines_${OLD}.txt`, file(transferLineRow(4719001, 1, 1001, "1.0", 152800)));
+    db.failOn.add("replaceTransfersDay");
+    for (const attempt of [1, 2]) {
+      const summary = await run();
+      expect(summary, `ריצה ${attempt}`).toMatchObject({ status: "partial", failedStep: null });
+      expect(db.salesOn(TODAY)).toHaveLength(4);
+    }
   });
 });
 

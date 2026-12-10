@@ -10,6 +10,8 @@
  *            הימים טופלו. המסכים ממשיכים להציג "מעודכן עד" לפי ההצלחה האחרונה.
  *   failed   שלב נכשל (FTP, כתיבה ל-raw או ל-core, ריענון mart). הריצה נעצרת,
  *            והשלב והשגיאה נרשמים. שום דבר לא מסומן כתקין.
+ *            יוצאים מן הכלל: תמונת המלאי, תעודות ההעברה וקובצי הספקים. המכירות אינן
+ *            תלויות בהם, ולכן כישלון בהם נרשם (שלב step_failed), הריצה חלקית, וממשיכים.
  *
  * שורות שנדחו בקובצי אב (למשל פריט בלי מזהה) נספרות ב-rows_failed ונרשמות ב-
  * raw.parse_errors, אבל לא מורידות את הריצה ל-partial: שורה פגומה אחת ב-Prt.txt
@@ -294,6 +296,25 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
           .catch(() => undefined);
       }
       throw error;
+    }
+  }
+
+  /**
+   * שלב שהמכירות אינן תלויות בו: תמונת המלאי, תעודות ההעברה, והספקים. כישלון בו נרשם,
+   * הריצה מסומנת חלקית, וממשיכים. בלי זה, קובץ אחד שנכשל כל לילה (קובץ היתרות נושא את
+   * ה-1 בחודש ומעובד לפני הימים האחרונים, ונבדק בכל ריצה) היה עוצר את הריצה לפני
+   * המכירות של היום, לילה אחרי לילה. הקובץ עצמו כבר סומן כנכשל (writeCore), ולכן הוא
+   * נמשך שוב בריצה הבאה. המחירון ותעודות הכניסה אינם כאן: הם קובעים את עלות המכירות.
+   */
+  async function nonBlocking(what: string, work: () => Promise<void>): Promise<void> {
+    try {
+      await work();
+    } catch (error) {
+      if (!(error instanceof StepError)) throw error;
+      degraded = true;
+      const message = error.message.slice(0, 300);
+      summary.notes.push(`${what}: נכשל בשלב ${error.step} (${message}). הריצה המשיכה בלעדיו`);
+      steps.push({ step: "step_failed", what, failedStep: error.step, error: message });
     }
   }
 
@@ -1074,7 +1095,14 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
       "masters",
       () => ({ files: plan.masters.length }),
       async () => {
-        for (const file of plan.masters) await processMaster(connection, file);
+        for (const file of plan.masters) {
+          // ספקים וקישורי פריט-ספק אינם תנאי למכירות. תעודה שהספק שלה לא נרשם נדחית עם הסבר.
+          if (file.kind === "suppliers" || file.kind === "prt_spk") {
+            await nonBlocking(file.name, () => processMaster(connection, file));
+          } else {
+            await processMaster(connection, file);
+          }
+        }
       },
     );
 
@@ -1109,20 +1137,25 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
             plan.landed,
           );
           const stock = byKind.get("prt_itrot_store");
-          if (stock) await processStockSnapshot(connection, stock, day.date, lookups, plan.landed);
+          if (stock) {
+            await nonBlocking(stock.name, () => processStockSnapshot(connection, stock, day.date, lookups, plan.landed));
+          }
           const late = () => {
             if (!outOfTime()) return false;
             if (!summary.remainingDates.includes(day.date)) summary.remainingDates.push(day.date);
             return true;
           };
           if (has("doc470_header", "doc470_lines") && !late()) {
-            await processTransfers(
-              connection,
-              byKind.get("doc470_header"),
-              byKind.get("doc470_lines"),
-              day.date,
-              lookups,
-              plan.landed,
+            const transferFile = byKind.get("doc470_lines") ?? byKind.get("doc470_header");
+            await nonBlocking(transferFile?.name ?? `תעודות העברה ${day.date}`, () =>
+              processTransfers(
+                connection,
+                byKind.get("doc470_header"),
+                byKind.get("doc470_lines"),
+                day.date,
+                lookups,
+                plan.landed,
+              ),
             );
           }
           for (const file of day.files) {
