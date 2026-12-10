@@ -422,6 +422,9 @@ const QTY_TOLERANCE = 0.0005;
  *      יורדות ממה שנשאר.
  *   3. חוזרים על 2 עד שאין התקדמות: תעודה שזוהתה מצמצמת את האפשרויות של האחרות (למשל
  *      כשאותו פריט נכנס באותו יום לשני מחסנים).
+ *   4. כמה תעודות שצירוף אחד הוא האפשרות היחידה של כולן, והכמות שנשארה בו אינה מכסה את
+ *      כולן (DailyBuy חלקי, או תעודה שנכנסה למקום שאינו בקובץ): אף אחת מהן לא משויכת.
+ *      כל התעודות נבדקות מול אותו מצב, כך שהתוצאה אינה תלויה בסדר השורות בקובץ.
  * תעודה שנשארת בלי צירוף, או עם יותר מאחד, אינה נכתבת, וכל שורותיה נרשמות כשגיאה עם
  * ההסבר. היא לעולם לא נכתבת למחסן או לספק "הסביר ביותר". 33 התעודות שנצפו זוהו כולן.
  *
@@ -512,20 +515,46 @@ export function resolveReceipts(
   const placed = new Map<number, Net>(); // מזהה תעודה → הצירוף שלה
   for (let progress = true; progress && pending.length > 0; ) {
     progress = false;
+    // כל התעודות נבדקות מול אותו מצב, ורק אחר כך הכמויות יורדות: כך התוצאה אינה תלויה
+    // בסדר השורות בקובץ.
+    const candidates = pending.map((doc) => ({ doc, pairs: pairsFor(doc).pairs }));
+    // כמה מבקשות מכל כניסה (מחסן ופריט) התעודות שזו האפשרות היחידה שלהן.
+    const demand = new Map<string, number>();
+    for (const { doc, pairs } of candidates) {
+      const [pair] = pairs;
+      if (pairs.length !== 1 || !pair) continue;
+      for (const [item, qty] of doc.need) {
+        const key = `${pair.comaxStoreId}|${item}`;
+        demand.set(key, (demand.get(key) ?? 0) + qty);
+      }
+    }
     const still: Pending[] = [];
-    for (const doc of pending) {
-      const { pairs } = pairsFor(doc);
+    for (const { doc, pairs } of candidates) {
       const [pair] = pairs;
       if (pairs.length !== 1 || !pair) {
         still.push(doc);
         continue;
       }
+      // כמה תעודות שזו האפשרות היחידה שלהן, והכניסה אינה מכסה את כולן: אחת מהן לפחות לא
+      // נכנסה לשם, ואין דרך לדעת איזו. אף אחת מהן לא משויכת (לא "הראשונה בקובץ").
+      const contested = [...doc.need.keys()].some((item) => {
+        const key = `${pair.comaxStoreId}|${item}`;
+        return (demand.get(key) ?? 0) > (net.get(key)?.left ?? 0) + QTY_TOLERANCE;
+      });
+      if (contested) {
+        still.push(doc);
+        continue;
+      }
       placed.set(doc.comaxDocId, pair);
+      progress = true;
+    }
+    for (const doc of pending) {
+      const pair = placed.get(doc.comaxDocId);
+      if (!pair) continue;
       for (const [item, qty] of doc.need) {
         const row = net.get(`${pair.comaxStoreId}|${item}`);
         if (row) row.left -= qty;
       }
-      progress = true;
     }
     pending = still;
   }
@@ -538,6 +567,11 @@ export function resolveReceipts(
       );
     } else if (pairs.length === 0) {
       rejectDoc(doc, "לפי DailyBuy השורות שלה נכנסו למחסנים או מספקים שונים, ולכן המחסן והספק שלה אינם ידועים");
+    } else if (pairs.length === 1) {
+      rejectDoc(
+        doc,
+        "כמה תעודות מתחרות על אותה כניסה ב-DailyBuy, והכמות שנכנסה אינה מכסה את כולן, ולכן אי אפשר לדעת איזו מהן נכנסה למחסן הזה",
+      );
     } else {
       rejectDoc(doc, `לפי DailyBuy יש ${pairs.length} צירופים אפשריים של מחסן וספק, ואי אפשר להכריע ביניהם`);
     }

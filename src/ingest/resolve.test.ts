@@ -706,6 +706,41 @@ describe("resolveReceipts: תעודות כניסה מ-Doc270_Lines ומ-DailyBuy
     expect(out.buyIssues.map((i) => i.severity)).toEqual(["warning", "warning"]);
   });
 
+  it("שתי תעודות זהות ורק כניסה אחת ב-DailyBuy שמכסה אחת מהן: אף אחת לא נכתבת, ולא הראשונה בקובץ", () => {
+    const out = resolveReceipts(
+      [line(2709001, 1, 1001, 5, 50), line(2709002, 1, 1001, 5, 50)],
+      [buy(3, 1001, 5, 50, 151)],
+      [],
+      ctx,
+    );
+    expect(out.docs).toEqual([]);
+    expect(out.lineIssues).toHaveLength(2);
+    expect(out.lineIssues.every((i) => i.severity === "rejected" && i.reason.includes("מתחרות"))).toBe(true);
+  });
+
+  it("תעודות שמתחרות על אותה כניסה: התוצאה אינה תלויה בסדר השורות בקובץ", () => {
+    // תעודה של 2 ותעודה של 5 מול כניסה אחת של 5. רק אחת מהן נכנסה למחסן הזה, ואין דרך לדעת
+    // איזו. לפני התיקון זו שהופיעה ראשונה בקובץ נכתבה, והשנייה נדחתה.
+    const small = () => line(2709001, 1, 1001, 2, 20);
+    const large = () => line(2709002, 1, 1001, 5, 50);
+    for (const lines of [[small(), large()], [large(), small()]]) {
+      const out = resolveReceipts(lines, [buy(3, 1001, 5, 50, 151)], [], ctx);
+      expect(out.docs).toEqual([]);
+      expect(out.lineIssues.map((i) => i.severity)).toEqual(["rejected", "rejected"]);
+    }
+  });
+
+  it("תחרות על כניסה אחת אינה פוסלת תעודה אחרת שאין עליה ספק", () => {
+    const out = resolveReceipts(
+      [line(2709001, 1, 1001, 5, 50), line(2709002, 1, 1001, 5, 50), line(2709003, 1, 1002, 1, 10)],
+      [buy(3, 1001, 5, 50, 151), buy(12, 1002, 1, 10, 204)],
+      [],
+      ctx,
+    );
+    expect(out.docs.map((d) => [d.doc_number, d.store_id, d.supplier_id])).toEqual([["2709003", 11, 71]]);
+    expect(out.lineIssues).toHaveLength(2);
+  });
+
   it("פריט שאינו ב-DailyBuy, או שיש לו שם רק שורה בלי ספק: התעודה כולה נדחית, שורה שורה", () => {
     const out = resolveReceipts(
       [line(2709001, 1, 1001, 2, 20), line(2709001, 2, 1002, 1, 10), line(2709002, 1, 1002, 1, 10)],
