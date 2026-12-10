@@ -11,6 +11,7 @@ import "server-only";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireModule } from "@/lib/auth";
+import { readAll, readAllByIds } from "@/lib/supabase/read-all";
 import { createServerSupabase } from "@/lib/supabase/server";
 import { rankTransferTargets, type StoreInfo, type StoreSales, type TransferTarget } from "./domain/decision";
 import { takeWholeReceipts } from "./domain/receipt-groups";
@@ -29,7 +30,13 @@ import {
 /** כמה שורות בתוך החלון קוראים לכל היותר. מעבר לזה המסך אומר שהרשימה חלקית. */
 const IN_WINDOW_LIMIT = 300;
 const STUCK_LIMIT = 30;
-const FOLLOW_UP_LIMIT = 60;
+/**
+ * החלטות שממתינות לביצוע נקראות כולן: זו רשימת עבודה, ושורה שנחתכת ממנה היא החלטה שאף אחד
+ * לא יבצע. מספרן חסום במספר שורות הקליטה שבחלון של mart; מעבר לתקרה הזו המסך נכשל בקול.
+ */
+const FOLLOW_UP_MAX = 5_000;
+/** שורות מלאי ומכירות לפי סניף, למוצרים שאפשר להחליט עליהם (עד 330 מוצרים × מספר המחסנים). */
+const STORE_STATS_MAX = 50_000;
 /** שורות לעמוד ברשימת כל הקליטות. */
 export const RECEIPTS_PAGE_LINES = 60;
 
@@ -93,19 +100,23 @@ export async function getTodayData(): Promise<TodayData> {
       .order("remaining_value", { ascending: false })
       .limit(STUCK_LIMIT)
       .returns<ReceiptAlertRow[]>(),
-    alerts()
-      .select(RECEIPT_ALERT_COLUMNS)
-      .eq("decision_execution", "pending")
-      .order("decision_at", { ascending: true })
-      .limit(FOLLOW_UP_LIMIT)
-      .returns<ReceiptAlertRow[]>(),
+    readAll<ReceiptAlertRow>(
+      "ההחלטות שממתינות",
+      (from, to) =>
+        alerts()
+          .select(RECEIPT_ALERT_COLUMNS, { count: "exact" })
+          .eq("decision_execution", "pending")
+          .order("decision_at", { ascending: true })
+          .order("receipt_line_id", { ascending: true })
+          .range(from, to),
+      { maxRows: FOLLOW_UP_MAX },
+    ),
     supabase.schema("app").from("user_directory").select("user_id, display_name").returns<UserDirectoryRow[]>(),
     alerts().select("receipt_line_id, as_of_date").limit(1).returns<Array<{ receipt_line_id: number; as_of_date: string }>>(),
   ]);
 
   if (inWindow.error) fail("קריאת השורות שבתוך החלון", inWindow.error.message);
   if (stuckRes.error) fail("קריאת השורות שהחלון שלהן נסגר", stuckRes.error.message);
-  if (pendingLines.error) fail("קריאת ההחלטות שממתינות", pendingLines.error.message);
   if (users.error) fail("קריאת שמות המשתמשים", users.error.message);
   if (anyLine.error) fail("קריאת הקליטות", anyLine.error.message);
 
@@ -121,7 +132,7 @@ export async function getTodayData(): Promise<TodayData> {
   const storeName = new Map(stores.map((store) => [store.id, store.name]));
   const userName = new Map((users.data ?? []).map((user) => [user.user_id, user.display_name]));
 
-  const followUps: FollowUp[] = (pendingLines.data ?? []).map(toLine).flatMap((line) => {
+  const followUps: FollowUp[] = pendingLines.map(toLine).flatMap((line) => {
     if (!line.decision) return [];
     // פרטי ההחלטה מגיעים מה-view עצמו (הגירה 0019), בלי קריאה נוספת לטבלת ההחלטות.
     const { targetStoreId } = line.decision;
@@ -144,14 +155,23 @@ export async function getTodayData(): Promise<TodayData> {
   const productIds = [...new Set(actionable.map((line) => line.productId))];
   let sales: StoreSales[] = [];
   if (productIds.length > 0) {
-    const { data, error } = await supabase
-      .schema("mart")
-      .from("product_store_stats")
-      .select("product_id, store_id, stock_qty, sold_30d, sold_90d")
-      .in("product_id", productIds)
-      .returns<ProductStoreStatsRow[]>();
-    if (error) fail("קריאת המכירות לפי סניף", error.message);
-    sales = (data ?? []).map((row) => ({
+    // שורה לכל מוצר ומחסן: עשרות מוצרים כבר עוברים 1,000 שורות. שורה שנחתכת היא סניף
+    // שנעלם מרשימת היעדים להעברה, ולכן קוראים בקבוצות ועד הסוף.
+    const rows = await readAllByIds<ProductStoreStatsRow, number>(
+      "המכירות לפי סניף",
+      productIds,
+      (part, from, to) =>
+        supabase
+          .schema("mart")
+          .from("product_store_stats")
+          .select("product_id, store_id, stock_qty, sold_30d, sold_90d", { count: "exact" })
+          .in("product_id", part)
+          .order("product_id")
+          .order("store_id")
+          .range(from, to),
+      { maxRows: STORE_STATS_MAX },
+    );
+    sales = rows.map((row) => ({
       productId: row.product_id,
       storeId: row.store_id,
       sold30d: Number(row.sold_30d),
