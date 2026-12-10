@@ -12,6 +12,7 @@
 import "server-only";
 
 import { requireModule, requireRole } from "@/lib/auth";
+import { readAll } from "@/lib/supabase/read-all";
 import { createServerSupabase } from "@/lib/supabase/server";
 import { monthRange, summarizeMonthly, summarizeTotals, type CommissionAccess, type MonthSummary } from "./domain/commission";
 import { summarizeOwed, type OwedSummary } from "./domain/owed";
@@ -39,6 +40,8 @@ const SALE_COLUMNS =
 const STORE_COLUMNS = "id, comax_code, name, short_name, kind, is_sales_point, parent_store_id, is_active, display_order";
 
 export const SALES_PAGE_SIZE = 25;
+/** שורות בצילום מלאי אחד. הן נקראות כולן (הסיכום מחושב מהן); מעבר לזה המסך מסמן שגיאת טעינה. */
+const STOCK_ITEMS_MAX = 20_000;
 /** מפתח ההגדרה שמחזיק את מזהה הספק (המפיץ) שמזכה על מכירות סלקום. */
 export const DISTRIBUTOR_SETTING_KEY = "cellcom.distributor_supplier_id";
 
@@ -328,13 +331,25 @@ export async function getStockOverview(): Promise<StockOverview> {
   if (!snapshot) return empty;
 
   const [items, sales, stores, models] = await Promise.all([
-    supabase
-      .schema("app")
-      .from("cellcom_stock_items")
-      .select("id, snapshot_id, store_id, sku, item_name, model_key, qty, unit_price")
-      .eq("snapshot_id", snapshot.id)
-      .limit(2000)
-      .returns<CellcomStockItemRow[]>(),
+    // עד הסוף: המלאי לפי דגם וסניף מסוכם מהשורות האלה, וקובץ של יותר מ-1,000 שורות היה נחתך בשקט.
+    readAll<CellcomStockItemRow>(
+      "שורות צילום המלאי",
+      (from, to) =>
+        supabase
+          .schema("app")
+          .from("cellcom_stock_items")
+          .select("id, snapshot_id, store_id, sku, item_name, model_key, qty, unit_price", { count: "exact" })
+          .eq("snapshot_id", snapshot.id)
+          .order("id")
+          .range(from, to),
+      { maxRows: STOCK_ITEMS_MAX },
+    ).then(
+      (data) => ({ data, error: null }),
+      (error: unknown) => {
+        console.error(`[cellcom] ${error instanceof Error ? error.message : String(error)}`);
+        return { data: [] as CellcomStockItemRow[], error: true };
+      },
+    ),
     supabase
       .schema("app")
       .from("cellcom_sales_since_snapshot")
@@ -350,7 +365,7 @@ export async function getStockOverview(): Promise<StockOverview> {
   const branchOf = new Map<number, number>();
   for (const store of stores.data ?? []) if (store.parent_store_id !== null) branchOf.set(store.id, store.parent_store_id);
 
-  const lines = (items.data ?? []).map((i) => ({ ...i, qty: num(i.qty), unit_price: num(i.unit_price) }));
+  const lines = items.data.map((i) => ({ ...i, qty: num(i.qty), unit_price: num(i.unit_price) }));
   const unmatchedByName = new Map<string, number>();
   for (const line of lines) {
     if (line.model_key === null) unmatchedByName.set(line.item_name, (unmatchedByName.get(line.item_name) ?? 0) + line.qty);

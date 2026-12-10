@@ -16,6 +16,7 @@ import "server-only";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireModule } from "@/lib/auth";
+import { readAll } from "@/lib/supabase/read-all";
 import { createServerSupabase } from "@/lib/supabase/server";
 import {
   buildCompass,
@@ -86,16 +87,33 @@ function parseBranch(value: string | undefined): number | null {
   return Number(value);
 }
 
-function storeDays(supabase: SupabaseClient, from: DayKey, to: DayKey, storeId: number | null) {
-  let query = supabase
-    .schema("mart")
-    .from("sales_daily_store")
-    .select(STORE_DAY_COLUMNS)
-    .gte("sale_date", from)
-    .lte("sale_date", to)
-    .order("sale_date");
-  if (storeId !== null) query = query.eq("store_id", storeId);
-  return query.returns<SalesDailyStoreRow[]>();
+/** שורות יום × מחסן לחודש אחד. מעבר לזה משהו לא תקין, והמסך מציג שגיאה ולא סכום חלקי. */
+const STORE_DAYS_MAX = 10_000;
+
+/**
+ * שורה לכל יום ומחסן שמכר. עם 30 מחסנים חודש מלא הוא עד 930 שורות, קרוב מדי לתקרת 1,000
+ * השורות של PostgREST, ולכן הקריאה היא בדפים עד הסוף ולא בקשה אחת שעלולה להיחתך בשקט.
+ */
+async function storeDays(supabase: SupabaseClient, from: DayKey, to: DayKey, storeId: number | null, what: string) {
+  try {
+    return await readAll<SalesDailyStoreRow>(
+      what,
+      (start, end) => {
+        let query = supabase
+          .schema("mart")
+          .from("sales_daily_store")
+          .select(STORE_DAY_COLUMNS, { count: "exact" })
+          .gte("sale_date", from)
+          .lte("sale_date", to);
+        if (storeId !== null) query = query.eq("store_id", storeId);
+        return query.order("sale_date").order("store_id").range(start, end);
+      },
+      { maxRows: STORE_DAYS_MAX },
+    );
+  } catch (error) {
+    console.error(`[dashboard] ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`קריאת ${what} נכשלה`);
+  }
 }
 
 function networkDays(supabase: SupabaseClient, from: DayKey, to: DayKey) {
@@ -171,8 +189,8 @@ export async function getCompass(request: CompassRequest = {}): Promise<CompassR
       name: branch ? storeName(branch) : "הסניף שלי",
     };
     const [current, previous, cellcom, first] = await Promise.all([
-      storeDays(supabase, from, to, storeId),
-      storeDays(supabase, previousFrom, previousTo, storeId),
+      storeDays(supabase, from, to, storeId, "מכירות החודש"),
+      storeDays(supabase, previousFrom, previousTo, storeId, "מכירות החודש הקודם"),
       cellcomMonth(supabase, month, storeId),
       earliestMonth(supabase, "sales_monthly_store", storeId),
     ]);
@@ -183,8 +201,8 @@ export async function getCompass(request: CompassRequest = {}): Promise<CompassR
         scope,
         month,
         dataThrough,
-        days: (unwrap(current, "מכירות החודש") ?? []).map(storeDay),
-        previousDays: (unwrap(previous, "מכירות החודש הקודם") ?? []).map(storeDay),
+        days: current.map(storeDay),
+        previousDays: previous.map(storeDay),
         stores: [],
         cellcom: sumCellcom(unwrap(cellcom, "מכירות סלקום") ?? []),
       }),
@@ -194,21 +212,18 @@ export async function getCompass(request: CompassRequest = {}): Promise<CompassR
   }
 
   // תצוגת הרשת, לבעלים. שש קריאות במקביל; הגדולה שבהן היא ימים × מחסנים לחודש אחד
-  // (כ-31 × 14 שורות), ולכן החודש והחודש הקודם נקראים בנפרד כדי להישאר מתחת ל-1,000 שורות.
+  // (עד 31 × 30 שורות). storeDays קורא אותה עד הסוף גם אם תעבור 1,000 שורות.
   const [network, networkPrevious, byStore, byStorePrevious, cellcom, first] = await Promise.all([
     networkDays(supabase, from, to),
     networkDays(supabase, previousFrom, previousTo),
-    storeDays(supabase, from, to, null),
-    storeDays(supabase, previousFrom, previousTo, null),
+    storeDays(supabase, from, to, null, "מכירות הסניפים"),
+    storeDays(supabase, previousFrom, previousTo, null, "מכירות הסניפים בחודש הקודם"),
     cellcomMonth(supabase, month, null),
     earliestMonth(supabase, "sales_monthly_network", null),
   ]);
 
-  const currentByStore = Map.groupBy((unwrap(byStore, "מכירות הסניפים") ?? []).map((r) => ({ id: r.store_id, day: storeDay(r) })), (r) => r.id);
-  const previousByStore = Map.groupBy(
-    (unwrap(byStorePrevious, "מכירות הסניפים בחודש הקודם") ?? []).map((r) => ({ id: r.store_id, day: storeDay(r) })),
-    (r) => r.id,
-  );
+  const currentByStore = Map.groupBy(byStore.map((r) => ({ id: r.store_id, day: storeDay(r) })), (r) => r.id);
+  const previousByStore = Map.groupBy(byStorePrevious.map((r) => ({ id: r.store_id, day: storeDay(r) })), (r) => r.id);
 
   // סניף פעיל מופיע גם בלי מכירות החודש; מחסן אחר נכנס רק אם יש לו מכירות.
   const storeSales: StoreSales[] = stores
