@@ -110,7 +110,10 @@ export function resolveLastPurchaseCosts(
       issues.push(rejected(row.lineNo, `תאריך השורה (${row.priceDate}) שונה מתאריך הקובץ (${ctx.fileDate})`));
       continue;
     }
-    if (row.price === 0) {
+    // העלות נשמרת בארבע ספרות. מחיר שמתעגל לאפס אינו עלות, בדיוק כמו אפס: המסד דוחה אותו,
+    // וקובץ שלם היה נכשל בגללו.
+    const unitCost = round4(row.price);
+    if (unitCost === 0) {
       zeroPrices += 1;
       continue;
     }
@@ -119,7 +122,7 @@ export function resolveLastPurchaseCosts(
       unknown.push(row.comaxItemId);
       continue;
     }
-    out.push({ product_id: productId, unit_cost: round4(row.price) });
+    out.push({ product_id: productId, unit_cost: unitCost });
   }
   if (unknown.length > 0) {
     const shown = unknown.slice(0, 20).join(", ");
@@ -130,6 +133,38 @@ export function resolveLastPurchaseCosts(
     });
   }
   return { rows: out, issues, zeroPrices, unknownItems: unknown.length };
+}
+
+/** מכמה פריטים להשוואה ומעלה בודקים שינוי גורף במחירון העלות. */
+export const COST_GUARD_MIN_COMPARABLE = 200;
+/** איזה חלק מהפריטים רשאי להשתנות בבת אחת. מעל זה הקובץ אינו נכתב. */
+export const COST_GUARD_MAX_CHANGED_SHARE = 0.5;
+
+/**
+ * האם מחירון העלות של היום שונה באופן גורף מהעלות הרשומה.
+ *
+ * מחירון 5 מזוהה במספר בלבד (אין בקבצים שם למחירון), והעלות שבו כמעט אינה משתנה מיום ליום:
+ * בקבצים האמיתיים 0 מתוך כ-9,050 פריטים השתנו בכל מעבר, ומחיר משתנה רק בעקבות תעודת
+ * כניסה. לכן קובץ שבו רוב הפריטים קיבלו מחיר אחר אינו עדכון מחירים: סביר יותר שהמחירונים
+ * מוספרו מחדש, ושמספר 5 הוא עכשיו מחירון אחר (למשל מחירון המכירה). עלות כזו הייתה נכתבת
+ * לכל המכירות מאותו יום, והרווח היה שגוי בלי שום סימן. במצב כזה לא כותבים דבר.
+ *
+ * ההשוואה היא רק לפריטים שכבר יש להם עלות "קנייה אחרונה" בתוקף; בטעינה הראשונה אין כאלה.
+ */
+export function massCostChange(
+  rows: readonly ProductCostCoreRow[],
+  previous: ReadonlyMap<number, UnitCost>,
+): { comparable: number; changed: number; refuse: boolean } {
+  let comparable = 0;
+  let changed = 0;
+  for (const row of rows) {
+    const prev = previous.get(row.product_id);
+    if (!prev || prev.kind !== "last_purchase") continue;
+    comparable += 1;
+    if (Math.abs(prev.unitCost - row.unit_cost) > 0.00005) changed += 1;
+  }
+  const refuse = comparable >= COST_GUARD_MIN_COMPARABLE && changed > comparable * COST_GUARD_MAX_CHANGED_SHARE;
+  return { comparable, changed, refuse };
 }
 
 /**

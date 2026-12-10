@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { parseFtpEnv, EnvError } from "@/lib/env";
 import {
+  COST_GUARD_MIN_COMPARABLE,
+  massCostChange,
   pickUnitCost,
   planEmployeeUpserts,
   planProductUpserts,
@@ -196,6 +198,33 @@ describe("עלות יחידה (כמו core.unit_cost_on)", () => {
     expect(pickUnitCost([c("moving_avg", "2026-12-01", 80)], DATE)).toBeNull();
     const map = unitCostsOn([c("supplier_list", "2026-01-01", 50, 100), c("moving_avg", "2026-12-01", 80, 101)], DATE);
     expect([...map.entries()]).toEqual([[100, { unitCost: 50, kind: "supplier_list" }]]);
+  });
+});
+
+describe("massCostChange: שינוי גורף במחירון העלות", () => {
+  const n = COST_GUARD_MIN_COMPARABLE;
+  const rows = (count: number, cost: (i: number) => number) =>
+    Array.from({ length: count }, (_, i) => ({ product_id: i + 1, unit_cost: cost(i) }));
+  const previous = (count: number, kind: "last_purchase" | "moving_avg" = "last_purchase") =>
+    new Map(Array.from({ length: count }, (_, i) => [i + 1, { unitCost: 100, kind }] as const));
+
+  it("טעינה ראשונה (אין עלות רשומה) ושינוי של מעט פריטים אינם נדחים", () => {
+    expect(massCostChange(rows(n, () => 55), new Map())).toEqual({ comparable: 0, changed: 0, refuse: false });
+    expect(massCostChange(rows(n, (i) => (i < 30 ? 120 : 100)), previous(n))).toEqual({ comparable: n, changed: 30, refuse: false });
+  });
+
+  it("בדיוק חצי אינו נדחה; יותר מחצי נדחה", () => {
+    expect(massCostChange(rows(n, (i) => (i < n / 2 ? 120 : 100)), previous(n)).refuse).toBe(false);
+    expect(massCostChange(rows(n, (i) => (i <= n / 2 ? 120 : 100)), previous(n)).refuse).toBe(true);
+  });
+
+  it("מעט מדי פריטים להשוואה: לא מסיקים דבר", () => {
+    expect(massCostChange(rows(n - 1, () => 120), previous(n - 1))).toEqual({ comparable: n - 1, changed: n - 1, refuse: false });
+  });
+
+  it("הפרש עיגול אינו שינוי, ועלות מסוג אחר אינה נכנסת להשוואה", () => {
+    expect(massCostChange(rows(n, () => 100.00004), previous(n)).changed).toBe(0);
+    expect(massCostChange(rows(n, () => 120), previous(n, "moving_avg"))).toEqual({ comparable: 0, changed: 0, refuse: false });
   });
 });
 

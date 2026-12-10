@@ -64,7 +64,8 @@ begin
     raise exception 'ingest.upsert_product_costs: no rows for %', p_date;
   end if;
   if exists (select 1 from jsonb_to_recordset(p_rows) as r(product_id integer, unit_cost numeric)
-             where r.product_id is null or r.unit_cost is null or r.unit_cost <= 0) then
+             -- נבדק אחרי העיגול לארבע ספרות, כמו שנשמר: עלות שמתעגלת ל-0 אינה עלות.
+             where r.product_id is null or r.unit_cost is null or round(r.unit_cost, 4) <= 0) then
     raise exception 'ingest.upsert_product_costs: every row needs product_id and a positive unit_cost';
   end if;
   select count(*) into v_total from jsonb_to_recordset(p_rows) as r(product_id integer);

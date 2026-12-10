@@ -57,6 +57,7 @@ import {
   planProductUpserts,
   planStoreUpserts,
   planSupplierUpserts,
+  massCostChange,
   receiptCosts,
   resolveDailySales,
   resolveLastPurchaseCosts,
@@ -547,8 +548,18 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
     const result = await writeCore([landed], async () => {
       const resolved = resolveLastPurchaseCosts(parsed.rows, { fileDate: date, productIds: lookups.productIds });
       const issues = [...parsed.issues, ...resolved.issues];
-      if (resolved.rows.length === 0) return { issues, resolved, written: null };
-      return { issues, resolved, written: await db.upsertProductCosts(date, "price_list", resolved.rows, runId) };
+      if (resolved.rows.length === 0) return { issues, resolved, written: null, mass: null };
+      // שינוי גורף מול העלות הרשומה: כנראה שמספר המחירון כבר אינו "קנייה אחרונה". לא כותבים.
+      const previous = unitCostsOn(
+        await db.loadProductCosts(
+          resolved.rows.map((r) => r.product_id),
+          date,
+        ),
+        date,
+      );
+      const mass = massCostChange(resolved.rows, previous);
+      if (mass.refuse) return { issues, resolved, written: null, mass };
+      return { issues, resolved, written: await db.upsertProductCosts(date, "price_list", resolved.rows, runId), mass };
     });
 
     const rejected = countRejected(result.issues);
@@ -563,11 +574,13 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
       unchanged: result.written?.unchanged ?? 0,
       zeroPrices: result.resolved.zeroPrices,
       unknownItems: result.resolved.unknownItems,
+      ...(result.mass?.refuse ? { refused: true, comparable: result.mass.comparable, changed: result.mass.changed } : {}),
     });
     if (result.written === null) {
       degraded = true;
-      const reason =
-        parsed.rows.length === 0 && rejected === 0
+      const reason = result.mass?.refuse
+        ? `העלות של ${result.mass.changed} מתוך ${result.mass.comparable} פריטים במחירון ${LAST_PURCHASE_LIST_ID} שונה מהעלות הרשומה. שינוי גורף כזה אינו עדכון מחירים רגיל; ייתכן שמספרי המחירונים השתנו. צריך לבדוק ידנית`
+        : parsed.rows.length === 0 && rejected === 0
           ? `אין בקובץ אף שורה של מחירון ${LAST_PURCHASE_LIST_ID} ("קנייה אחרונה")`
           : "אין אף שורת עלות תקינה";
       summary.notes.push(`${file.name}: ${reason}. העלות לא עודכנה מהקובץ הזה`);
@@ -1123,6 +1136,10 @@ export async function runIngest(deps: IngestDeps, options: IngestOptions): Promi
           // עלות לפני מכירות: המחירון ותעודות הכניסה של היום קובעים את העלות של מכירות היום.
           const prices = byKind.get("price_lists_items");
           if (prices) await processPriceList(connection, prices, day.date, lookups, plan.landed);
+          else if (byKind.has("daily_sales") && !plan.landed.has(landedKey("price_lists_items", day.date))) {
+            // בלי מחירון, מכירות היום מקבלות את העלות האחרונה שידועה. זה נרשם, כדי שיום כזה לא יעבור בשקט.
+            summary.notes.push(`אין מחירון (PriceListsItems) ליום ${day.date}: מכירות היום מחושבות לפי העלות האחרונה שרשומה`);
+          }
           if (has("doc270_lines", "daily_buy", "hechzer_spk_header", "hechzer_spk_lines")) {
             await processPurchases(connection, byKind, day.date, lookups, plan.landed);
           }

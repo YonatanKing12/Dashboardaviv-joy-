@@ -354,7 +354,7 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
       ),
     });
     expect(first.error).toBeNull();
-    expect(first.notes.filter((n) => !n.includes("Prt.txt"))).toEqual([]);
+    expect(first.notes.filter((n) => !n.includes("Prt.txt") && !n.includes("אין מחירון"))).toEqual([]);
     expect(first.status).toBe("success");
 
     expect(
@@ -747,6 +747,8 @@ describe.skipIf(!PORT)("db/supabase.ts מול הפונקציות האמיתיו�
       expect(costRows(p1)).toBe("0:21:price_list,1:22:price_list,10:99:-");
       await expect(db.upsertProductCosts(day, "price_list", [], runId)).rejects.toThrow(/no rows/);
       await expect(db.upsertProductCosts(day, "price_list", [{ product_id: p3, unit_cost: 0 }], runId)).rejects.toThrow(/positive unit_cost/);
+      // עלות שמתעגלת לאפס בארבע ספרות נדחית, ולא נשמרת כעלות 0 (רווח של 100%).
+      await expect(db.upsertProductCosts(day, "price_list", [{ product_id: p3, unit_cost: 0.00004 }], runId)).rejects.toThrow(/positive unit_cost/);
       await expect(
         db.upsertProductCosts(day, "price_list", [{ product_id: p3, unit_cost: 5 }, { product_id: p3, unit_cost: 6 }], runId),
       ).rejects.toThrow(/appears twice/);

@@ -9,6 +9,7 @@ import {
   dailyBuyRow,
   DEPARTMENTS,
   priceRow,
+  prtRow,
   file,
   headerRow,
   lineRow,
@@ -1357,6 +1358,59 @@ describe("עלות: המחירון \"קנייה אחרונה\" ותעודות ה
     expect(second.rowsFailed).toBe(1);
     expect(db.productCosts).toHaveLength(0);
     expect(saleCost(db, TODAY, 3, 1001)).toMatchObject({ cost: null });
+  });
+
+  it("מחירון שרוב הפריטים בו קיבלו מחיר אחר (מספרי המחירונים השתנו?) אינו נכתב: העלות הקודמת נשארת, והריצה חלקית עם הסבר", async () => {
+    // 250 פריטים עם עלות רשומה. למחרת "מחירון 5" נושא מחירים אחרים לכולם, כמו מחירון מכירה.
+    const items = Array.from({ length: 250 }, (_, i) => 2000 + i);
+    const prt = PRT + file(...items.map((id) => prtRow(id, `72900000${id}`, `מוצר ${id}`, 2, 147)));
+    const list = (date: string, price: (id: number) => string) =>
+      file(priceRow(5, 1001, date, price(1001)), ...items.map((id) => priceRow(5, id, date, price(id))));
+    const { db, ftp } = setup({ ...withPrices(list(TODAY, () => "100.0000")), "Prt.txt": prt });
+    const run = (today: string) => runIngest({ db, connectFtp: async () => ftp }, { trigger: "cron", today, lookbackDays: 0 });
+    expect((await run(TODAY)).status).toBe("success");
+    expect(db.productCosts).toHaveLength(251);
+
+    ftp.put(`PriceListsItems_${ND}.txt`, list(NEXT, () => "179.0000"));
+    ftp.put(`DailySales_${ND}.txt`, file(salesRow(3, NEXT, 1001, "1.00", "180.00")));
+    ftp.put(`KupaDoc_Header_${ND}.txt`, file(headerRow(70003, 3, NEXT, "180.00", 501)));
+    ftp.put(`KupaDoc_Lines_${ND}.txt`, file(lineRow(1, 70003, 1001, "1.00", "180.00")));
+    const second = await run(NEXT);
+
+    expect(second).toMatchObject({ status: "partial", failedStep: null });
+    expect(second.notes.join("\n")).toContain("שינוי גורף");
+    expect(db.productCosts).toHaveLength(251);
+    expect(db.productCosts.every((c) => c.unitCost === 100 && c.validFrom === TODAY)).toBe(true);
+    expect(db.file("price_lists_items", NEXT)?.outcome).toMatchObject({ parseStatus: "failed", rowsParsed: 0 });
+    // המכירות של היום נטענות, לפי העלות שהייתה רשומה.
+    expect(saleCost(db, NEXT, 3, 1001)).toMatchObject({ cost: 100, cost_kind: "last_purchase" });
+    expect(db.lastRun().outcome?.steps).toContainEqual(
+      expect.objectContaining({ step: "price_list", date: NEXT, refused: true, comparable: 251, changed: 251, written: 0 }),
+    );
+
+    // שינוי של מעט פריטים (כמו אחרי תעודות כניסה) נכתב כרגיל.
+    ftp.put(`PriceListsItems_${ND}.txt`, list(NEXT, (id) => (id >= 2000 && id < 2020 ? "105.0000" : "100.0000")));
+    const third = await run(NEXT);
+    expect(third.status).toBe("success");
+    expect(db.productCosts.filter((c) => c.validFrom === NEXT)).toHaveLength(20);
+  });
+
+  it("מחיר שמתעגל לאפס בארבע ספרות נספר כמחיר אפס ואינו מכשיל את הקובץ", async () => {
+    const { db, run } = setup(withPrices(file(priceRow(5, 1001, TODAY, "100.0000"), priceRow(5, 1002, TODAY, "0.00004"))));
+    const summary = await run();
+    expect(summary.status).toBe("success");
+    expect(costsOf(db)).toEqual([[1001, "last_purchase", TODAY, 100]]);
+    expect(db.lastRun().outcome?.steps).toContainEqual(expect.objectContaining({ step: "price_list", zeroPrices: 1 }));
+  });
+
+  it("יום מכירות בלי מחירון נרשם בהערות הריצה, ואינו עובר בשקט", async () => {
+    const { run } = setup(fullDay());
+    const summary = await run();
+    expect(summary.status).toBe("success");
+    expect(summary.notes.join("\n")).toContain(`אין מחירון (PriceListsItems) ליום ${TODAY}`);
+
+    const withList = setup(withPrices());
+    expect((await withList.run()).notes.join("\n")).not.toContain("אין מחירון");
   });
 
   it("כתיבת העלות נכשלה: הריצה נכשלת בשלב core והקובץ מסומן כנכשל", async () => {
