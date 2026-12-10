@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { EXEMPT, checkActionsSource, checkRepo } from "./check-actions.mjs";
+import { EXEMPT, GUARDS, LINK_SESSION_FILES, checkActionsSource, checkRepo } from "./check-actions.mjs";
 
 const ok = (source) => expect(checkActionsSource(source)).toEqual([]);
 const bad = (source) => expect(checkActionsSource(source).length).toBeGreaterThan(0);
@@ -12,8 +12,18 @@ describe("check-actions", () => {
     ok(`export async function save() { await requireUser(); }`);
     ok(`export const save = async () => { await requireModule("finance"); };`);
     ok(`async function save() { await requireUser(); }\nexport { save };`);
-    // קביעת סיסמה מקישור באימייל: השומר של המסך הזה בלבד.
-    ok(`export async function setPassword() { const session = await requireLinkSession(); return session.userId; }`);
+  });
+
+  it("requireLinkSession מתקבל רק בקובץ של קביעת הסיסמה, ולא כשומר של פעולה אחרת", () => {
+    const action = `export async function setPassword() { const session = await requireLinkSession(); return session.userId; }`;
+    for (const file of LINK_SESSION_FILES) expect(checkActionsSource(action, file)).toEqual([]);
+    // השומר הזה אינו בודק תפקיד ואינו דורש משתמש מאושר. פעולה במודול שמתחילה בו הייתה פתוחה
+    // לכל מי שנכנס מקישור הזמנה, גם לפני שהבעלים אישר אותו.
+    expect(checkActionsSource(action, "src/modules/finance/actions.ts")).toHaveLength(1);
+    expect(checkActionsSource(action, "src/app/(auth)/login/mfa/actions.ts")).toHaveLength(1);
+    bad(action);
+    expect([...LINK_SESSION_FILES]).toEqual(["src/app/(auth)/set-password/actions.ts"]);
+    expect(GUARDS).not.toContain("requireLinkSession");
   });
 
   it("מתעלם מפונקציות עזר שלא מיוצאות ומייצוא של טיפוסים", () => {

@@ -3,9 +3,9 @@
  * בדיקה: כל פעולת שרת מתחילה בשומר הרשאה (ARCHITECTURE סעיף 5.3, שכבה 2).
  *
  * עובר על כל קובץ actions.ts תחת src ונכשל אם פונקציה מיוצאת לא מתחילה
- * ב-`await requireUser(...)`, `await requireRole(...)`, `await requireModule(...)`
- * או `await requireLinkSession(...)` (קביעת סיסמה מקישור באימייל, src/lib/auth/guards.ts)
- * כפקודה הראשונה בגוף שלה. "הראשונה" ולא "איפשהו": כך אי אפשר לקרוא קלט,
+ * ב-`await requireUser(...)`, `await requireRole(...)` או `await requireModule(...)`
+ * כפקודה הראשונה בגוף שלה. בקובץ של קביעת הסיסמה בלבד (LINK_SESSION_FILES) מתקבל גם
+ * `await requireLinkSession(...)` (src/lib/auth/guards.ts); בכל קובץ אחר הוא אינו שומר. "הראשונה" ולא "איפשהו": כך אי אפשר לקרוא קלט,
  * לגשת למסד או לצאת מוקדם לפני שהמשתמש נבדק.
  *
  * רץ כחלק מ-`npm run lint`.
@@ -15,7 +15,19 @@ import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-export const GUARDS = ["requireUser", "requireRole", "requireModule", "requireLinkSession"];
+export const GUARDS = ["requireUser", "requireRole", "requireModule"];
+
+/**
+ * requireLinkSession אינו בודק תפקיד ואינו דורש שורה ב-app_users: הוא מעביר כל מי שנכנס
+ * מקישור באימייל בחצי השעה האחרונה, גם מוזמן שעוד לא אושר, וגם בעלים לפני אימות דו-שלבי.
+ * לכן הוא מתקבל כשומר רק בקובץ של קביעת הסיסמה. פעולה אחרת שמתחילה בו נכשלת בבדיקה.
+ */
+export const LINK_SESSION_GUARD = "requireLinkSession";
+export const LINK_SESSION_FILES = new Set(["src/app/(auth)/set-password/actions.ts"]);
+
+function guardsFor(fileName) {
+  return LINK_SESSION_FILES.has(fileName) ? [...GUARDS, LINK_SESSION_GUARD] : GUARDS;
+}
 
 /**
  * קבצים שפטורים מהבדיקה, עם הסיבה. הרשימה צריכה להישאר באורך אחד.
@@ -24,27 +36,27 @@ export const EXEMPT = new Map([
   ["src/app/(auth)/login/actions.ts", "כניסה והתנתקות: רצות בהגדרה בלי משתמש מחובר"],
 ]);
 
-function isGuardCall(node) {
+function isGuardCall(node, guards) {
   let expr = node;
   while (expr && (ts.isAwaitExpression(expr) || ts.isParenthesizedExpression(expr))) expr = expr.expression;
   return (
-    !!expr && ts.isCallExpression(expr) && ts.isIdentifier(expr.expression) && GUARDS.includes(expr.expression.text)
+    !!expr && ts.isCallExpression(expr) && ts.isIdentifier(expr.expression) && guards.includes(expr.expression.text)
   );
 }
 
-function startsWithGuard(body) {
+function startsWithGuard(body, guards) {
   if (!body || !ts.isBlock(body)) return false;
   const first = body.statements[0];
   if (!first) return false;
   // await requireRole("owner");
   if (ts.isExpressionStatement(first)) {
-    return ts.isAwaitExpression(first.expression) && isGuardCall(first.expression);
+    return ts.isAwaitExpression(first.expression) && isGuardCall(first.expression, guards);
   }
   // const user = await requireRole("owner");
   if (ts.isVariableStatement(first)) {
     const declarations = first.declarationList.declarations;
     const init = declarations.length === 1 ? declarations[0].initializer : undefined;
-    return !!init && ts.isAwaitExpression(init) && isGuardCall(init);
+    return !!init && ts.isAwaitExpression(init) && isGuardCall(init, guards);
   }
   return false;
 }
@@ -65,7 +77,8 @@ function isFunctionLike(node) {
 export function checkActionsSource(source, fileName = "actions.ts") {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const problems = [];
-  const fail = (name) => problems.push(`${fileName}: הפעולה "${name}" לא מתחילה ב-${GUARDS.join(" / ")}`);
+  const guards = guardsFor(fileName);
+  const fail = (name) => problems.push(`${fileName}: הפעולה "${name}" לא מתחילה ב-${guards.join(" / ")}`);
 
   /** פונקציות מקומיות לפי שם, כדי לבדוק גם `export { name }`. */
   const local = new Map();
@@ -74,21 +87,21 @@ export function checkActionsSource(source, fileName = "actions.ts") {
     if (ts.isFunctionDeclaration(statement)) {
       const name = statement.name?.text ?? "default";
       local.set(name, statement.body);
-      if (hasExportModifier(statement) && !startsWithGuard(statement.body)) fail(name);
+      if (hasExportModifier(statement) && !startsWithGuard(statement.body, guards)) fail(name);
     } else if (ts.isVariableStatement(statement)) {
       for (const declaration of statement.declarationList.declarations) {
         if (!ts.isIdentifier(declaration.name)) continue;
         const name = declaration.name.text;
         if (isFunctionLike(declaration.initializer)) {
           local.set(name, declaration.initializer.body);
-          if (hasExportModifier(statement) && !startsWithGuard(declaration.initializer.body)) fail(name);
+          if (hasExportModifier(statement) && !startsWithGuard(declaration.initializer.body, guards)) fail(name);
         } else if (hasExportModifier(statement)) {
           // קובץ "use server" רשאי לייצא רק פונקציות; כל דבר אחר הוא דרך לעקוף את הבדיקה.
           problems.push(`${fileName}: הייצוא "${name}" אינו פונקציה שנכתבה כאן. actions.ts מייצא רק פעולות.`);
         }
       }
     } else if (ts.isExportAssignment(statement)) {
-      if (!isFunctionLike(statement.expression) || !startsWithGuard(statement.expression.body)) fail("default");
+      if (!isFunctionLike(statement.expression) || !startsWithGuard(statement.expression.body, guards)) fail("default");
     } else if (ts.isExportDeclaration(statement) && !statement.isTypeOnly) {
       if (statement.moduleSpecifier) {
         problems.push(`${fileName}: ייצוא מחדש מקובץ אחר (export ... from) אסור ב-actions.ts`);
@@ -96,7 +109,7 @@ export function checkActionsSource(source, fileName = "actions.ts") {
         for (const element of statement.exportClause.elements) {
           if (element.isTypeOnly) continue;
           const localName = (element.propertyName ?? element.name).text;
-          if (!local.has(localName) || !startsWithGuard(local.get(localName))) fail(element.name.text);
+          if (!local.has(localName) || !startsWithGuard(local.get(localName), guards)) fail(element.name.text);
         }
       }
     }
