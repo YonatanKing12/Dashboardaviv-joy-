@@ -61,6 +61,11 @@ describe("identifyFile", () => {
     expect(identifyFile("Mivza_Prt.txt")).toBeNull();
     expect(identifyFile("Reward_For_Prt.txt")?.def.handling).toBe("land");
     expect(identifyFile("Hr_Work_08.11.26.txt")?.def.handling).toBe("land");
+    expect(identifyFile("KupaDocLk_Header_08.11.26.txt")?.kind).toBe("kupa_doc_lk_header");
+    expect(identifyFile("KupaDocLk_Lines_08.11.26.txt")?.kind).toBe("kupa_doc_lk_lines");
+    expect(identifyFile("KupaDoc_Lines_08.11.26.txt")?.kind).toBe("kupa_doc_lines");
+    expect(identifyFile("Prt_ItrotStore_Yomi_08.11.26.txt")?.kind).toBe("prt_itrot_store_yomi");
+    expect(identifyFile("Prt_ItrotStore_08.11.26.txt")?.kind).toBe("prt_itrot_store");
     expect(identifyFile("DailySales_99.99.26.txt")).toBeNull();
     expect(identifyFile("DailySales_08.11.26.txt.bak")).toBeNull();
     expect(identifyFile("Customers.txt")?.def.handling).toBe("blocked");

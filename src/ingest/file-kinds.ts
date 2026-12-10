@@ -51,7 +51,10 @@ export type FileKind =
   | "hechzer_spk_lines"
   | "hr_work"
   | "original_targets"
-  | "reward_for_prt";
+  | "reward_for_prt"
+  | "kupa_doc_lk_header"
+  | "kupa_doc_lk_lines"
+  | "prt_itrot_store_yomi";
 
 export type FileHandling = "parse" | "land" | "blocked";
 
@@ -114,6 +117,12 @@ export const FILE_KINDS: readonly FileKindDef[] = [
   def("hr_work", "dated", "land", ["Hr_Work_{date}.txt"]),
   def("original_targets", "dated", "land", ["Original_Targets_{date}.txt"]),
   def("reward_for_prt", "master", "land", ["Reward_For_Prt.txt"]),
+  // מכירות שלא עברו בקופה (חשבוניות והזמנות, מסמכי 600/670/671), עם קוד הסוכן. הממשק מופעל
+  // בקומקס רק לפי בקשת הלקוח (נשלחה 10/12/2026). נוחת בלבד עד שיגיע קובץ אמיתי לאמת מולו.
+  def("kupa_doc_lk_header", "dated", "land", ["KupaDocLk_Header_{date}.txt", "Header_KupaDocLk_{date}.txt"]),
+  def("kupa_doc_lk_lines", "dated", "land", ["KupaDocLk_Lines_{date}.txt", "Lines_KupaDocLk_{date}.txt"]),
+  // יתרות מלאי יומיות (לפי בקשה). נוחת בלבד; שמו דומה ל-Prt_ItrotStore אבל אינו נקרא כמותו.
+  def("prt_itrot_store_yomi", "dated", "land", ["Prt_ItrotStore_Yomi_{date}.txt"]),
   // יומן הנהלת החשבונות (חובה וזכות). חסום כמו Customers ו-Users: בעמודת הפרטים שלו
   // יש שמות של לקוחות פרטיים, ואין לו שימוש. במרשם הוא מכובה (הגירה 0035).
   def("htnu", "dated", "blocked", ["Htnu_{date}.txt"]),
