@@ -20,7 +20,7 @@ const TONES: Record<Tone, string> = {
  */
 function Support({ label, value, hint, tone = "default" }: { label: string; value: string; hint: ReactNode; tone?: Tone }) {
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-0.5 py-3.5 md:flex md:flex-col md:gap-1 md:py-0">
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-0.5 py-3.5 md:flex md:flex-col md:items-stretch md:gap-1 md:py-0">
       <dt className="text-sm text-ink-muted">{label}</dt>
       <dd
         className={cx(

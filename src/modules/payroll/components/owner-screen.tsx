@@ -94,6 +94,8 @@ export function EmployeeList({ rows, period, basePath }: { rows: PayrollRow[]; p
       key: "total",
       header: "סך הכול",
       numeric: true,
+      // בטלפון הסך מוצג ליד השם, ולא שתי שורות מתחתיו.
+      lead: true,
       cell: (row) =>
         row.outcome.ok ? (
           <span className="inline-flex flex-wrap items-center justify-end gap-2">
@@ -110,6 +112,7 @@ export function EmployeeList({ rows, period, basePath }: { rows: PayrollRow[]; p
   return (
     <DataList
       caption="שכר לפי עובד"
+      compact
       columns={columns}
       rows={rows}
       rowKey={(row) => String(row.employeeId)}

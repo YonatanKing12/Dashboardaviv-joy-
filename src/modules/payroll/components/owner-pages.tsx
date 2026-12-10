@@ -1,6 +1,5 @@
-import Link from "next/link";
 import { formatShekel } from "@/lib/format";
-import { DownloadLink, EmptyState, Section, Stat, StatGroup } from "@/ui";
+import { BackLink, DownloadLink, EmptyState, Section, Stat, StatGroup } from "@/ui";
 import { AlertIcon } from "@/ui/icons";
 import type { PayrollScreen } from "../types";
 import type { AdjustmentView, PayrollRow, PeriodView } from "../types";
@@ -79,9 +78,7 @@ export function EmployeeDetail({
   const closed = period.status === "closed";
   return (
     <>
-      <Link href={backHref} className="inline-flex min-h-touch items-center text-sm text-ink-muted underline-offset-4 hover:underline">
-        חזרה לכל העובדים
-      </Link>
+      <BackLink href={backHref}>לכל העובדים</BackLink>
       <div className="flex flex-col gap-4">
         <div>
           <h2 className="text-xl font-bold break-words text-ink">{row.name}</h2>

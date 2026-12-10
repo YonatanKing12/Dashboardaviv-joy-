@@ -127,6 +127,9 @@ export function CheckImport({ base, initialPreview = null }: { base: string; ini
             accept=".xlsx,.csv,.txt,.tsv,.xls,.html,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             className="sr-only"
             id="checks-file"
+            // הכפתור שמתחת הוא שפותח את בחירת הקובץ; השדה עצמו לא עוצר את המקלדת ולא מוקרא בלי שם.
+            tabIndex={-1}
+            aria-hidden="true"
             onChange={(e) => choose(e.target.files?.[0])}
           />
           <Button variant="primary" loading={pending} onClick={() => input.current?.click()}>

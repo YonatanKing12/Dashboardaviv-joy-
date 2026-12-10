@@ -22,7 +22,7 @@ export function ReceiptsList({ groups, offset, nextOffset, path, deadlineAction 
     return (
       <EmptyState icon={<ReceiptsIcon />} title={offset > 0 ? "אין תעודות ישנות יותר" : "אין עדיין קליטות להציג"}>
         {offset > 0 ? (
-          <p>הגעתם לסוף הרשימה.</p>
+          <p>הגעתם לסוף הרשימה. תעודות שנכנסו לפני שהמערכת התחילה לקבל תעודות כניסה מקומקס לא מופיעות כאן.</p>
         ) : (
           <>
             <p>מוצגות כאן רק תעודות כניסה שיש בהן פריט שעלות היחידה שלו מעל הסף שבהגדרות.</p>
@@ -106,6 +106,12 @@ export function ReceiptsList({ groups, offset, nextOffset, path, deadlineAction 
           );
         })}
       </ul>
+
+      {nextOffset === null ? (
+        <p className="max-w-prose text-sm text-ink-muted">
+          אלה כל התעודות שנטענו. תעודות שנכנסו לפני שהמערכת התחילה לקבל תעודות כניסה מקומקס לא מופיעות כאן.
+        </p>
+      ) : null}
 
       {offset > 0 || nextOffset !== null ? (
         <nav aria-label="דפדוף" className="flex flex-wrap items-center justify-between gap-3">
